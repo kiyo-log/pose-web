@@ -4,11 +4,11 @@
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
 import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot, impactSoftWording, subFrameImpact, interpAt, sgSmooth, sgDeriv, footSpeed } from '../js/analysis.js';
-import { detectBall, detectBallByMotion, isPlausibleBall } from '../js/ball.js';
+import { detectBall, detectBallByMotion, isPlausibleBall, ballNearFoot } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps, sampleFpsFor } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
-import { fitRect, eventTableRows, chainChartSvg } from '../js/render.js';
+import { fitRect, eventTableRows, chainChartSvg, sceneCropRect } from '../js/render.js';
 import { pdfFilename } from '../js/pdf.js';
 import { assessQuality, isBlackPixels } from '../js/pose.js';
 import { buildNotionText } from '../js/notion_copy.js';
@@ -1275,6 +1275,29 @@ console.log('[speed hold reason]');
   const resDiag = analyzeKick(rows, 30, 30, { direction: 1, angle: 'diag', heightCm: 170, videoW: 1000, videoH: 1000 });
   ok(resDiag.kick.estBall === null && resDiag.kick.estBallHold === 'angle',
     'diag angle reports angle hold');
+}
+
+{
+  // 足距離ゲート: 画面下部の誤検出は足から遠ければ捨てる
+  const ft = [];
+  for (let i = 0; i <= 30; i++) {
+    const t = i / 15;
+    ft.push({ t, left: { x: 0.30, y: 0.66 },
+      right: { x: t < 1 ? 0.4 - 0.22 * (1 - t) ** 2 : 0.4 + (t - 1) * 0.5, y: 0.63 } });
+  }
+  ok(!ballNearFoot({ x: 0.5, y: 0.92, tMotion: 1.0 }, ft, 360 / 640),
+    'far bottom ball rejected by foot gate');
+  ok(ballNearFoot({ x: 0.42, y: 0.62, tMotion: 1.0 }, ft, 360 / 640),
+    'ball near foot passes foot gate');
+}
+
+
+{
+  // 場面カード画角: ボールが画面下に離れていても人物は中央・高さ約50%
+  const r = sceneCropRect(0.42, 0.35, 0.5, 0.57, { x: 0.5, y: 0.92 }, 4 / 3, 1920, 1080);
+  const centerFrac = (0.46 - (r.cy - r.bh / 2)) / r.bh;
+  ok(centerFrac > 0.35 && centerFrac < 0.65, 'scene crop keeps person centered', String(centerFrac));
+  ok(Math.abs(0.22 / r.bh - 0.5) < 0.05, 'scene crop person height ~50%', String(0.22 / r.bh));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -238,8 +238,10 @@ export function prepareExportData({ frames, rows, segments, width, height, stepS
     const i = Math.floor(f), frac = f - i;
     const j = Math.min(cxS.length - 1, i + 1);
     const lerp = (arr) => arr[i] + (arr[j] - arr[i]) * frac;
-    const cx = lerp(cxS), cy = lerp(cyS);
+    const cx = lerp(cxS);
     let ph = lerp(phS);
+    // cySは腰中心。人物中心は腰より少し上なので寄せて中央に置く
+    const cy = lerp(cyS) - (isFinite(ph) && ph > 0 ? ph * 0.05 : 0);
     if (!isFinite(ph) || ph <= 0) ph = height * 0.5;
     let ch = ph / APP.videoExport.personFrac;
     let cw = ch * aspect;

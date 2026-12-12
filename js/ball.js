@@ -597,6 +597,25 @@ function buildBallResult(grayFrames, best, opts, personMasked, source) {
   };
 }
 
+/* 検出ボールがインパクト頃の蹴り足の近くにあるか。
+ * impactCandidates が空（足速度のしきい値未満など）でも足軌道が
+ * あれば照合する。候補なしで素通りすると、画面下部などの
+ * 誤検出がそのままマーカーになってしまう（2026-12-13 実例）。 */
+export function ballNearFoot(ball, footTrack, aspect) {
+  if (!ball || !footTrack || !footTrack.length) return false;
+  const t0 = typeof ball.tMotion === 'number' ? ball.tMotion : ball.t;
+  let best = Infinity;
+  for (const p of footTrack) {
+    if (typeof t0 === 'number' && (p.t - t0 < -0.35 || p.t - t0 > 0.07)) continue;
+    for (const side of ['left', 'right']) {
+      const f = p[side];
+      if (!f) continue;
+      best = Math.min(best, Math.hypot(ball.x - f.x, (ball.y - f.y) * aspect));
+    }
+  }
+  return best <= 0.15;
+}
+
 export function detectBallByMotion(grayFrames, opts = {}) {
   if (!grayFrames || grayFrames.length < 6) return null;
   const w = grayFrames[0].w, h = grayFrames[0].h;
@@ -645,16 +664,13 @@ export function detectBallByMotion(grayFrames, opts = {}) {
   if (!best) best = scoreMotionTracks(plainTracks, aspect, { ...opts, grayFrames });
   if (!best) return null;
 
-  if (candidates.length) {
-    // 足基準で見つからず、逆算結果も足から遠い/時刻が合わないなら
-    // 誤った丸を出すよりタップ指定に回す
-    const tr0 = best.tr[0];
-    const nearFoot = candidates.some((c) => tr0.t - c.t >= -0.25
-      && tr0.t - c.t <= 0.35
-      && Math.hypot(tr0.x - c.x, (tr0.y - c.y) * aspect) <= 0.20);
-    if (!nearFoot) return null;
+  const result = buildBallResult(grayFrames, best, opts, personMasked, 'motion');
+  if (opts.footTrack && opts.footTrack.length) {
+    // 足基準で見つからず、逆算結果も足から遠いなら誤った丸を
+    // 出すよりタップ指定に回す（候補が空でも足軌道で照合する）
+    if (!ballNearFoot(result, opts.footTrack, aspect)) return null;
   }
-  return buildBallResult(grayFrames, best, opts, personMasked, 'motion');
+  return result;
 }
 
 /* 検出結果の妥当性チェック（v0.2.9）。

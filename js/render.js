@@ -349,22 +349,13 @@ export async function renderEvents(el, events, metricFn, getKeyframe) {
   }
 }
 
-function drawKeyframe(canvas, img, lmFull, ev, ball) {
-  const ctx = canvas.getContext('2d');
-  const W = img.width, H = img.height;
-  const pts = {};
-  let minX = 1, minY = 1, maxX = 0, maxY = 0;
-  for (const k of LM_NAMES) {
-    if (!lmFull || !lmFull[k]) continue;
-    pts[k] = lmFull[k];
-    minX = Math.min(minX, lmFull[k][0]); maxX = Math.max(maxX, lmFull[k][0]);
-    minY = Math.min(minY, lmFull[k][1]); maxY = Math.max(maxY, lmFull[k][1]);
-  }
-  if (!Object.keys(pts).length) { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); return; }
+/* 場面カードの画角（正規化座標）。人物が画面高の約50%で、
+ * 人物中心が画角の中央付近に来る。ボールが離れている場合も
+ * 拡大は1.35倍まで・中心移動は制限し、人物が上に寄らない。 */
+export function sceneCropRect(minX, minY, maxX, maxY, ball, ratio, W, H) {
   // 人物が画面高の約50%になる画角（2026-12-12 ユーザー指定。
   // 従来は約74%で拡大しすぎだった）。頭上に余白を取り、
   // キックではボールも画角に入るよう中心を寄せる。
-  const ratio = canvas.width / canvas.height; // 表示アスペクト
   const personH = Math.max(0.05, maxY - minY);
   let bh = personH / 0.5;
   let bw = bh * (H / W) * ratio;
@@ -380,7 +371,7 @@ function drawKeyframe(canvas, img, lmFull, ev, ball) {
     const top = Math.min(minY, ball.y - 0.03);
     const bottom = Math.max(maxY, ball.y + 0.03);
     const bhNeed = (bottom - top) * 1.08;
-    if (bhNeed <= bh * 1.8) {
+    if (bhNeed <= bh * 1.35) {
       bh = Math.min(1, Math.max(bh, bhNeed));
       bw = Math.min(1, Math.max(bw, bh * (H / W) * ratio));
       cy = (top + bottom) / 2 - bh * 0.02;
@@ -388,11 +379,29 @@ function drawKeyframe(canvas, img, lmFull, ev, ball) {
     const left = Math.min(minX, ball.x - 0.03);
     const right = Math.max(maxX, ball.x + 0.03);
     const bwNeed = (right - left) * 1.08;
-    if (bwNeed <= bw * 1.8) {
+    if (bwNeed <= bw * 1.35) {
       bw = Math.min(1, Math.max(bw, bwNeed));
       cx = (left + right) / 2;
     }
   }
+  const personCy = (minY + maxY) / 2;
+  cy = Math.max(personCy - bh * 0.15, Math.min(personCy + bh * 0.15, cy));
+  return { bw, bh, cx, cy };
+}
+
+function drawKeyframe(canvas, img, lmFull, ev, ball) {
+  const ctx = canvas.getContext('2d');
+  const W = img.width, H = img.height;
+  const pts = {};
+  let minX = 1, minY = 1, maxX = 0, maxY = 0;
+  for (const k of LM_NAMES) {
+    if (!lmFull || !lmFull[k]) continue;
+    pts[k] = lmFull[k];
+    minX = Math.min(minX, lmFull[k][0]); maxX = Math.max(maxX, lmFull[k][0]);
+    minY = Math.min(minY, lmFull[k][1]); maxY = Math.max(maxY, lmFull[k][1]);
+  }
+  if (!Object.keys(pts).length) { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); return; }
+  const { bw, bh, cx, cy } = sceneCropRect(minX, minY, maxX, maxY, ball, ratio, W, H);
   const x0 = Math.max(0, Math.min(1 - bw, cx - bw / 2)) * W;
   const y0 = Math.max(0, Math.min(1 - bh, cy - bh / 2)) * H;
   const sw = bw * W, sh = bh * H;
