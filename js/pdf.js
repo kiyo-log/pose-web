@@ -12,8 +12,8 @@
  *   次のブロックと一緒に改ページ判定する
  * - 場面カードはWebデスクトップと同じ2列グリッド
  */
-import { FONT_STACK, wrapText, eventTableRows, isOut, fmtVal, rangeText } from './render.js';
-import { APP } from './config.js';
+import { FONT_STACK, wrapText, eventTableRows, isOut, fmtVal, rangeText } from './render.js?v=0.3.7';
+import { APP } from './config.js?v=0.3.7';
 
 export const PDF_TOKENS = {
   primary: '#0B57D0',

@@ -11,16 +11,16 @@
  * 設定項目は解析前の確認画面に集約し、自動判定の結果を
  * その場で直せるようにする。種目のデフォルトはキック。
  * ===================================================================== */
-import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js';
-import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, assessQuality, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer, IS_LOCAL } from './pose.js';
-import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js';
-import { movingSegments, analyzeSprint, classifyCameraAngle, estimateKickingFoot, analyzeKick, appendHistory, previousSameSide } from './analysis.js';
-import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK, footTrackFromFrames } from './ball.js';
-import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js';
-import { detectFpsFromFile, snapFps, effectiveSampleFps, sampleFpsFor } from './fps.js';
-import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js';
-import { buildNotionText } from './notion_copy.js';
-import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js';
+import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js?v=0.3.7';
+import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, assessQuality, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer, IS_LOCAL } from './pose.js?v=0.3.7';
+import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js?v=0.3.7';
+import { movingSegments, analyzeSprint, classifyCameraAngle, estimateKickingFoot, analyzeKick, appendHistory, previousSameSide } from './analysis.js?v=0.3.7';
+import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK, footTrackFromFrames, ballNearFoot } from './ball.js?v=0.3.7';
+import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js?v=0.3.7';
+import { detectFpsFromFile, snapFps, effectiveSampleFps, sampleFpsFor } from './fps.js?v=0.3.7';
+import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js?v=0.3.7';
+import { buildNotionText } from './notion_copy.js?v=0.3.7';
+import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js?v=0.3.7';
 
 const $ = (id) => document.getElementById(id);
 const video = $('src');
@@ -37,6 +37,7 @@ let objectUrl = null;
 let selectedFile = null;    // 選択中の動画（種目を切り替えても残る）
 let videoLoaded = false;
 let ballPos = null;         // {x,y,r,source} 正規化座標。タップが常に優先
+let staticHint = null;      // 静止画候補（丸は出さない。逆算の手がかりのみ）
 let ballMotionTime = null;  // 逆算検出によるボール動き出し時刻（インパクトの手がかり）
 let ballContactTime = null; // 軌道補間による接触時刻（フレーム間推定）
 let ballDirectMs = null;    // ボール直接追跡による速度（m/s、ボール径スケール）
@@ -209,7 +210,7 @@ $('run-btn').addEventListener('click', () => {
 
 async function onFile(file) {
   selectedFile = file;
-  ballPos = null;
+  ballPos = null; staticHint = null;
   ballMotionTime = null;
   ballContactTime = null;
   ballDirectMs = null;
@@ -501,7 +502,7 @@ async function autoDetectBall(stillCurrent, personBoxes, footTrack) {
       }), 28000);
       if (!stillCurrent() || token !== ballFrameToken) return;
       if (ballPos && ballPos.source === 'tap') return;
-      const statics = ballPos ? [{ x: ballPos.x, y: ballPos.y }] : [];
+      const statics = staticHint ? [{ x: staticHint.x, y: staticHint.y }] : [];
       motion = detectBallByMotion(gray, {
         staticCandidates: statics, ballDiameterCm: KICK.speed.ballDiameterCm,
         personBoxes: personBoxes || undefined,
@@ -509,6 +510,11 @@ async function autoDetectBall(stillCurrent, personBoxes, footTrack) {
       });
     }
     if (motion && !isPlausibleBall(motion)) motion = null;
+    // 硬い条件②: 動き出しの瞬間に足が触れている距離でなければ採用しない
+    if (motion && footTrack && footTrack.length
+        && !ballNearFoot(motion, footTrack, (video.videoHeight || 9) / (video.videoWidth || 16))) {
+      motion = null;
+    }
     if (motion) {
       ballPos = { x: motion.x, y: motion.y, r: motion.r, source: motion.source || 'motion' };
       ballMotionTime = motion.tMotion;
@@ -625,7 +631,7 @@ async function autoDetectPose(stillCurrent, opts = {}) {
         const groundY = ankleYs[Math.floor(ankleYs.length * 0.75)];
         const legPx = legVals[Math.floor(legVals.length / 2)];
         if (ballPos.y * height < groundY - legPx * 0.35) {
-          ballPos = null;
+          ballPos = null; staticHint = null;
           ballMotionTime = null;
           ballContactTime = null;
           ballDirectMs = null;
@@ -734,8 +740,10 @@ async function showBallFrame(frac, autoDetect) {
   // 画面下端・上部の候補はボールが抜けた跡などの誤検出が多い
   if (found && (found.y > 0.92 || found.y < 0.3)) found = null;
   if (found && found.confidence >= BALL_CONF_OK) {
-    ballPos = { ...found, source: 'auto' };
-    $('ball-status').textContent = '自動で見つけました（丸の位置）。違う場合は画面のボールをタップしてください。';
+    // 硬い条件: 静止画だけでは丸を出さない。ボールは「インパクト前は
+    // 静止し、足が触れた瞬間に動き出す」ものだけを採用する。
+    // 静止画候補は逆算検出の手がかりとしてだけ使う。
+    staticHint = { x: found.x, y: found.y };
   } else if (found) {
     // 信頼度が低い候補はマーカーを出さない（間違った丸が一番困る）
     if (!ballPos) {
@@ -789,7 +797,7 @@ $('ball-confirm').addEventListener('click', () => {
 $('ball-skip').addEventListener('click', () => {
   checkCancelled = true;
   ballFrameToken++;
-  ballPos = null;
+  ballPos = null; staticHint = null;
   ballMotionTime = null;
   ballContactTime = null;
   ballDirectMs = null;
@@ -879,7 +887,7 @@ $('clear-file').addEventListener('click', (e) => {
   if (running || !selectedFile) return;
   if (!window.confirm(`選択中の動画「${selectedFile.name}」を削除しますか？`)) return;
   selectedFile = null;
-  ballPos = null;
+  ballPos = null; staticHint = null;
   ballMotionTime = null;
   ballContactTime = null;
   ballDirectMs = null;

@@ -258,8 +258,10 @@ export function scoreMotionTracks(tracks, aspect, opts) {
       if (acts.length >= 3) {
         acts.sort((a, b) => a - b);
         const medAct = acts[Math.floor(acts.length / 2)];
-        if (medAct > 6) score *= 0.4;
-        else if (medAct < 2.5) score *= 1.35;
+        // 硬い条件①: ボールはインパクト前は静止している。
+        // 動き出し前から動いていた場所はボールではない（人物の脚等）
+        if (medAct > 6) continue;
+        if (medAct < 2.5) score *= 1.35;
       }
     }
     const medBw = tr.map((p) => p.bw || 0.05).sort((a, b) => a - b)[Math.floor(tr.length / 2)];
@@ -443,10 +445,11 @@ function scoreTracksFootOne(tracks, grayFrames, aspect, cand) {
     if (disp < 0.10 || avgSpeed < 0.45) continue;
     if (tr[0].y < 0.30 || tr[0].y > 0.96) continue;
     const dt = tr[0].t - cand.t;
-    if (dt < -0.25 || dt > 0.35) continue;
+    if (dt < -0.15 || dt > 0.20) continue;
+    // 硬い条件②: 動き出しの瞬間、蹴り足がボールに触れている距離
     const d = Math.hypot(tr[0].x - cand.x, (tr[0].y - cand.y) * aspect);
-    if (d > 0.20) continue;
-    const wgt = cand.score * Math.max(0, 1 - d / 0.20)
+    if (d > 0.12) continue;
+    const wgt = cand.score * Math.max(0, 1 - d / 0.12)
       * Math.max(0, 1 - Math.abs(dt) / 0.5);
     const anchor = { wgt, cand, d, dt };
     let score = disp * Math.min(avgSpeed, 2);
@@ -456,8 +459,8 @@ function scoreTracksFootOne(tracks, grayFrames, aspect, cand) {
     if (ns[ns.length - 1] / Math.max(1, ns[Math.floor(ns.length / 2)]) > 2.5) score *= 0.45;
     const act = preActivity(grayFrames, tr[0].x, tr[0].y, tr[0].t);
     if (act !== null) {
-      if (act > 6) score *= 0.4;
-      else if (act < 2.5) score *= 1.35;
+      if (act > 6) continue; // 硬い条件①: 前は静止
+      if (act < 2.5) score *= 1.35;
     }
     const presence = presenceScore(grayFrames, tr[0].x, tr[0].y, tr[0].t, aspect);
     if (presence !== null) score *= 0.8 + 0.5 * presence;
@@ -606,14 +609,14 @@ export function ballNearFoot(ball, footTrack, aspect) {
   const t0 = typeof ball.tMotion === 'number' ? ball.tMotion : ball.t;
   let best = Infinity;
   for (const p of footTrack) {
-    if (typeof t0 === 'number' && (p.t - t0 < -0.35 || p.t - t0 > 0.07)) continue;
+    if (typeof t0 === 'number' && (p.t - t0 < -0.25 || p.t - t0 > 0.05)) continue;
     for (const side of ['left', 'right']) {
       const f = p[side];
       if (!f) continue;
       best = Math.min(best, Math.hypot(ball.x - f.x, (ball.y - f.y) * aspect));
     }
   }
-  return best <= 0.15;
+  return best <= 0.12; // 触れている距離
 }
 
 export function detectBallByMotion(grayFrames, opts = {}) {

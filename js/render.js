@@ -1,8 +1,8 @@
 /* =====================================================================
  * render.js — 結果描画（集計表・イベントカード・骨格再生・CSV）
  * ===================================================================== */
-import { COLORS, APP } from './config.js';
-import { fullLandmarks, firstDetectedIndex, interp, LM_NAMES, median, movingAvg } from './metrics.js';
+import { COLORS, APP } from './config.js?v=0.3.7';
+import { fullLandmarks, firstDetectedIndex, interp, LM_NAMES, median, movingAvg } from './metrics.js?v=0.3.7';
 
 const TOL = APP.judgeToleranceDeg;
 
@@ -345,7 +345,13 @@ export async function renderEvents(el, events, metricFn, getKeyframe) {
     try {
       const kf = await getKeyframe(ev.index);
       if (kf) drawKeyframe(canvas, kf.img, kf.lmFull, ev, kf.ball);
-    } catch (e) { /* 画像が取れなくてもカードは残す */ }
+    } catch (e) {
+      // 真っ黒のまま残さない: 理由を表示する
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#F0F4F9'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#444746'; ctx.font = '500 16px sans-serif';
+      ctx.fillText('この場面の画像を取得できませんでした', 16, 32);
+    }
   }
 }
 
@@ -389,7 +395,7 @@ export function sceneCropRect(minX, minY, maxX, maxY, ball, ratio, W, H) {
   return { bw, bh, cx, cy };
 }
 
-function drawKeyframe(canvas, img, lmFull, ev, ball) {
+export function drawKeyframe(canvas, img, lmFull, ev, ball) {
   const ctx = canvas.getContext('2d');
   const W = img.width, H = img.height;
   const pts = {};
@@ -401,7 +407,7 @@ function drawKeyframe(canvas, img, lmFull, ev, ball) {
     minY = Math.min(minY, lmFull[k][1]); maxY = Math.max(maxY, lmFull[k][1]);
   }
   if (!Object.keys(pts).length) { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); return; }
-  const { bw, bh, cx, cy } = sceneCropRect(minX, minY, maxX, maxY, ball, ratio, W, H);
+  const { bw, bh, cx, cy } = sceneCropRect(minX, minY, maxX, maxY, ball, canvas.width / canvas.height, W, H);
   const x0 = Math.max(0, Math.min(1 - bw, cx - bw / 2)) * W;
   const y0 = Math.max(0, Math.min(1 - bh, cy - bh / 2)) * H;
   const sw = bw * W, sh = bh * H;

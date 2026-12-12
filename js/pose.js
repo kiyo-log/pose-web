@@ -10,14 +10,14 @@
  * （GitHub Pages 等）でもそのまま動く。
  * MediaPipe は Apache License 2.0（帰属は README に記載）。
  * ===================================================================== */
-import { LM_IDX, LM_NAMES, createCropTracker, correctLegSwap } from './metrics.js';
-import { APP } from './config.js';
+import { LM_IDX, LM_NAMES, createCropTracker, correctLegSwap } from './metrics.js?v=0.3.7';
+import { APP } from './config.js?v=0.3.7';
 
 /* detectForVideo のタイムスタンプは単調増加が必要。品質確認→本解析、
  * 再解析でも巻き戻らないよう、呼び出しごとに進める。 */
 let tsCursor = 0;
 
-const TASKS_VISION_URL = new URL('../vendor/vision_bundle.mjs', import.meta.url).href;
+const TASKS_VISION_URL = new URL('../vendor/vision_bundle.mjs?v=0.3.7', import.meta.url).href;
 const WASM_URL = new URL('../vendor/wasm', import.meta.url).href;
 const MODEL_URL = new URL('../vendor/pose_landmarker_full.task', import.meta.url).href;
 
@@ -459,8 +459,8 @@ function nextPaint() {
 
 /* iOS Safari向けの回避策: 目標少し前から無音再生して目標で止める。
  * 再生を経由するとデコーダがフレームを提示し、黒画面が解消しやすい。 */
-async function playThroughTo(video, target) {
-  const startAt = Math.max(0, target - 0.35);
+async function playThroughTo(video, target, lead = 0.35) {
+  const startAt = Math.max(0, target - lead);
   video.muted = true;
   video.playsInline = true;
   await seekTo(video, startAt);
@@ -470,7 +470,7 @@ async function playThroughTo(video, target) {
     return;
   }
   const t0 = performance.now();
-  while (video.currentTime < target && performance.now() - t0 < 900) {
+  while (video.currentTime < target && performance.now() - t0 < 900 + lead * 1000) {
     await new Promise((r) => setTimeout(r, 40));
   }
   video.pause();
@@ -487,33 +487,52 @@ export async function captureFrame(video, tSec) {
   const target = Math.max(0, Math.min(video.duration - 0.001, tSec));
   video.muted = true;
   video.playsInline = true;
-  const offsets = [0, 0.05, -0.05, 0.15];
+  // 黒フレーム対策: 時刻を細かくずらして再試行し、それでも黒ければ
+  // 無音再生を経由する（2回、助走を長くして）。HEVC+シークでは
+  // 提示フレームが黒のまま返ることがあるため、1回で諦めない。
+  const offsets = [0, 0.033, -0.033, 0.08, -0.08, 0.16, -0.16, 0.3];
   let canvas = null;
   let best = null; // 黒くないが時刻がずれた候補（最後の手段）
-  for (const off of offsets) {
-    const t = Math.max(0, Math.min(video.duration - 0.001, target + off));
-    // 実提示時刻（rVFC mediaTime）で着地を確認する。名目時刻で描くと
-    // iOSでは提示遅れ分だけ人物と骨格がずれる。
+  const tryAt = async (t) => {
     let presented = await seekPresentedFrame(video, t, 900);
     await nextPaint();
     if (Math.abs(presented - t) > 0.06) {
       presented = await seekPresentedFrame(video, t, 900);
       await nextPaint();
     }
-    canvas = drawVideoFrame(video);
-    canvas.tActual = presented;
-    if (!isBlackFrame(canvas)) {
-      canvas.isBlackFrame = false;
-      if (Math.abs(presented - target) <= 0.06) return canvas;
+    const c = drawVideoFrame(video);
+    c.tActual = presented;
+    c.isBlackFrame = isBlackFrame(c);
+    return c;
+  };
+  for (const off of offsets) {
+    const t = Math.max(0, Math.min(video.duration - 0.001, target + off));
+    canvas = await tryAt(t);
+    if (!canvas.isBlackFrame) {
+      if (Math.abs(canvas.tActual - target) <= 0.06) return canvas;
       if (!best) best = canvas;
+      if (off === 0) continue;
+      // ずれた時刻で取れたら、目標時刻でもう一度だけ試す
+      canvas = await tryAt(target);
+      if (!canvas.isBlackFrame && Math.abs(canvas.tActual - target) <= 0.06) return canvas;
+      if (!canvas.isBlackFrame && !best) best = canvas;
+      break;
     }
   }
   if (best) return best;
-  // 再生経由の回避策
-  await playThroughTo(video, target);
-  canvas = drawVideoFrame(video);
-  canvas.tActual = video.currentTime;
-  canvas.isBlackFrame = isBlackFrame(canvas);
+  for (const lead of [0.35, 0.9]) {
+    await playThroughTo(video, target, lead);
+    canvas = drawVideoFrame(video);
+    canvas.tActual = video.currentTime;
+    canvas.isBlackFrame = isBlackFrame(canvas);
+    if (!canvas.isBlackFrame) return canvas;
+    // 再生直後はデコーダが温まっているので、目標時刻で再シーク
+    canvas = await tryAt(target);
+    if (!canvas.isBlackFrame) return canvas;
+  }
+  // 最終的に黒い場合も isBlackFrame=true で返し、呼び出し側で
+  // 「画像を取得できませんでした（骨格のみ表示）」と明示する
+  canvas.isBlackFrame = true;
   return canvas;
 }
 

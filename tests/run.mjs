@@ -2,13 +2,13 @@
  * 実行: node tests/run.mjs
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
-import { parseModeParam, analysisProgressPct } from '../js/config.js';
+import { parseModeParam, analysisProgressPct, APP } from '../js/config.js';
 import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot, impactSoftWording, subFrameImpact, interpAt, sgSmooth, sgDeriv, footSpeed } from '../js/analysis.js';
 import { detectBall, detectBallByMotion, isPlausibleBall, ballNearFoot } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps, sampleFpsFor } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
-import { fitRect, eventTableRows, chainChartSvg, sceneCropRect } from '../js/render.js';
+import { fitRect, eventTableRows, chainChartSvg, sceneCropRect, drawKeyframe } from '../js/render.js';
 import { pdfFilename } from '../js/pdf.js';
 import { assessQuality, isBlackPixels } from '../js/pose.js';
 import { buildNotionText } from '../js/notion_copy.js';
@@ -1298,6 +1298,42 @@ console.log('[speed hold reason]');
   const centerFrac = (0.46 - (r.cy - r.bh / 2)) / r.bh;
   ok(centerFrac > 0.35 && centerFrac < 0.65, 'scene crop keeps person centered', String(centerFrac));
   ok(Math.abs(0.22 / r.bh - 0.5) < 0.05, 'scene crop person height ~50%', String(0.22 / r.bh));
+}
+
+
+{
+  // 場面カード描画: 例外なく描けること（ratio未定義で真っ黒になった回帰防止）
+  const calls = [];
+  const ctx = new Proxy({}, { get: (o, k) => (k in o ? o[k] : (...a) => calls.push(k)),
+    set: (o, k, v) => { o[k] = v; return true; } });
+  const canvas = { width: 640, height: 480, getContext: () => ctx };
+  const img = { width: 1920, height: 1080, isBlackFrame: false };
+  const lm = { nose: [0.46, 0.35], l_hip: [0.45, 0.5], r_hip: [0.47, 0.5],
+    l_ank: [0.44, 0.66], r_ank: [0.5, 0.64] };
+  let threw = null;
+  try { drawKeyframe(canvas, img, lm, {}, null); } catch (e) { threw = e; }
+  ok(!threw, 'drawKeyframe does not throw', threw && threw.message);
+  ok(calls.includes('drawImage'), 'drawKeyframe draws image');
+  // 黒フレーム時は案内文＋骨格（真っ黒のままにしない）
+  calls.length = 0;
+  try { drawKeyframe(canvas, { ...img, isBlackFrame: true }, lm, {}, null); } catch (e) { threw = e; }
+  ok(calls.includes('fillText'), 'black keyframe shows note');
+}
+{
+  // キャッシュ対策: 全モジュールのimportにバージョンが付いていること
+  const fs = await import('node:fs');
+  const files = fs.readdirSync(new URL('../js/', import.meta.url)).filter((f) => f.endsWith('.js'));
+  let allVersioned = true;
+  for (const f of files) {
+    const src = fs.readFileSync(new URL('../js/' + f, import.meta.url), 'utf8');
+    for (const m of src.matchAll(/from '\.\/[a-z_]+\.js([^']*)'/g)) {
+      if (m[1] !== '?v=' + APP.version) allVersioned = false;
+    }
+  }
+  ok(allVersioned, 'all module imports carry ?v=' + APP.version);
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  ok(html.includes('js/app.js?v=' + APP.version) && html.includes('css/style.css?v=' + APP.version),
+    'index.html assets carry version');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
