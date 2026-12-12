@@ -183,6 +183,8 @@ function renderKickSummary(result) {
   const k = result.kick;
   let html = '';
   html += `<p class="detect-line">${k.sideLabel}のキック ${k.trials}回／撮影角度：${k.angleLabel}`
+    + (k.impactTimeS !== null && k.impactTimeS !== undefined
+      ? `／インパクト ${k.impactTimeS.toFixed(3)}秒（フレーム間補間の推定）` : '')
     + (k.ballKnown ? `／ボール位置：${k.ballSource === 'tap' ? 'タップ指定' : '自動検出'}` : '／ボール位置：不明')
     + '</p>';
   // 主役: 推定キック速度（真横のみ）＋主指標
@@ -194,7 +196,11 @@ function renderKickSummary(result) {
       + '</div>';
   } else {
     html += `<div class="kick-speed"><div class="kick-speed-label">推定キック速度</div>`
-      + '<div class="kick-speed-sub">この角度では判定できません（真横で撮ると出ます）</div></div>';
+      + `<div class="kick-speed-sub">${k.estBallHold === 'disagree'
+        ? '判定保留（足の速さとボールの速さが大きく食い違うため）'
+        : k.estBallHold === 'noFoot'
+          ? '判定保留（足の速さが測れませんでした）'
+          : 'この角度では判定できません（真横で撮ると出ます）'}</div></div>`;
   }
   html += '<div class="kick-main">'
     + `<div><span class="kick-main-label">最後の一歩の速さ</span><span class="kick-main-value">${k.lastStepSpeed !== null ? k.lastStepSpeed.toFixed(1) + 'm/s' : '—'}</span></div>`
@@ -219,7 +225,9 @@ function renderKickSummary(result) {
   html += '<p class="privacy">軸足位置の測り方：前後は軸足の足首とボール中心の差（正=ボールより奥、負=手前）、'
     + '横は軸足の外側からボール中心までです。軸足距離は誤差が大きく、良し悪しは弾道の意図で変わるため、参考表示のみで判定しません。'
     + `実寸は身長${k.heightCm}cm${k.heightAssumed ? '（未入力のため170cm換算）' : ''}で換算しています。`
-    + '推定キック速度は足の速さ×1.25〜1.40（中心1.3）の暫定換算です。</p>';
+    + '推定キック速度は足の速さ×1.25〜1.40（中心1.3）の暫定換算です。'
+    + 'インパクトの時刻と角度は、つま先とボールの軌道からフレーム間を補間して推定しています（実測ではなく推定です）。'
+    + '表示する場面はボールが動く前の最後のフレームです。</p>';
   // 力の伝わり: チャート＋一言判定（数値は詳細として下に）
   if (k.chain) {
     html += '<div class="chain-block"><h3 class="dl-title">力の伝わり</h3>'

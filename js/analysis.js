@@ -759,28 +759,77 @@ const SIDE_S = {
 
 /* 足（つま先）の速さ（脚長/秒）。元動画座標で測る（クロップ追従に影響されない）。
  * 実時間換算は fpsReal（スローモーション撮影でも実時間の速さになる）。 */
-function footSpeed(rows, side, fpsReal, direction = 1, forwardOnly = false, fpsSample = 30) {
-  // つま先座標を軽く平滑化してから微分する（小さい人物では
+/* Savitzky-Golay 平滑化（2次式・窓は奇数）。移動平均よりピークの
+ * 高さを保ちながら、ランドマークの揺れだけを落とす。 */
+export function sgSmooth(v, win) {
+  const n = v.length;
+  const m = Math.floor(win / 2);
+  if (m < 1) return v.slice();
+  const denom = (2 * m - 1) * (2 * m + 1) * (2 * m + 3);
+  const coef = [];
+  for (let j = -m; j <= m; j++) {
+    coef.push((3 * (3 * m * m + 3 * m - 1) - 15 * j * j) / denom);
+  }
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let j = -m; j <= m; j++) {
+      sum += coef[j + m] * v[Math.max(0, Math.min(n - 1, i + j))];
+    }
+    out[i] = sum;
+  }
+  return out;
+}
+
+/* Savitzky-Golay 微分（2次式）。戻り値は「1サンプルあたりの変化量」。 */
+export function sgDeriv(v, win) {
+  const n = v.length;
+  const m = Math.floor(win / 2);
+  if (m < 1) return gradient(v);
+  let ss = 0;
+  for (let j = -m; j <= m; j++) ss += j * j;
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let j = -m; j <= m; j++) {
+      sum += j * v[Math.max(0, Math.min(n - 1, i + j))];
+    }
+    out[i] = sum / ss;
+  }
+  return out;
+}
+
+/* 時間（秒）で決める窓幅。サンプル数で固定すると、60fps素材では
+ * 平滑化が半分の時間しか効かず、揺れが速度ピークを跳ね上げる
+ * （2026-12-12 実映像: 同じキックで足16.1→22.2m/s、推定75→104km/h）。 */
+function timeWin(fpsSample, sec, min = 3) {
+  let w = Math.max(min, Math.round(fpsSample * sec));
+  if (w % 2 === 0) w += 1;
+  return w;
+}
+
+export function footSpeed(rows, side, fpsReal, direction = 1, forwardOnly = false, fpsSample = 30) {
+  // つま先座標を約0.1秒窓で平滑化してから微分する（小さい人物では
   // ランドマークの揺れがそのまま速度の跳ね上がりになるため）
   const rawX = interp(col(rows, side + '_toe_full_x'));
   const rawY = interp(col(rows, side + '_toe_full_y'));
-  const smX = movingAvg(rawX, 3), smY = movingAvg(rawY, 3);
-  const fx = rawX.map((v, i) => (v + smX[i]) / 2);
-  const fy = rawY.map((v, i) => (v + smY[i]) / 2);
+  const win = timeWin(fpsSample, 0.1);
+  const fx = sgSmooth(rawX, win), fy = sgSmooth(rawY, win);
   const leg = col(rows, 'leg_full_px');
   const tAct = col(rows, 'time_actual_s');
   const sp = new Array(rows.length).fill(NaN);
-  for (let i = 1; i < rows.length; i++) {
-    // 2サンプル分の変位で測る。人物が小さい映像では1サンプル変位が
-    // ランドマークの揺れに埋もれて速度が跳ね上がるため。
-    const j = i - 1;
+  // 変位は約33msの間隔で測る（30fps=1サンプル、60fps=2サンプル）。
+  // 1サンプル変位のままだと60fpsでは揺れの速度換算が2倍になる。
+  const k = Math.max(1, Math.round(fpsSample / 30));
+  for (let i = k; i < rows.length; i++) {
+    const j = i - k;
     if (isFinite(fx[i]) && isFinite(fx[j]) && isFinite(leg[i]) && leg[i] > 0) {
       const vx = direction * (fx[i] - fx[j]);
       const vy = fy[i] - fy[j];
       // 実提示時刻の間隔で割る。iOS Safariのシーク方式では提示フレームが
       // 名目時刻からずれて「重複→跳び」になりやすく、名目dtで割ると
       // 跳びのフレームで速度が跳ね上がる（実機で95km/h表示の原因）。
-      const nominal = (i - j) / fpsSample;
+      const nominal = k / fpsSample;
       let dt = (isFinite(tAct[i]) && isFinite(tAct[j])) ? tAct[i] - tAct[j] : nominal;
       if (dt < 0.25 * nominal) continue; // 重複フレームは欠測扱い
       dt = Math.max(0.85 * nominal, Math.min(1.6 * nominal, dt));
@@ -789,7 +838,8 @@ function footSpeed(rows, side, fpsReal, direction = 1, forwardOnly = false, fpsS
         * fpsReal / (leg[i] * dt * fpsSample);
     }
   }
-  return smoothArr(sp, 2);
+  // 速度系列も時間窓で平滑化（半径約25ms）
+  return smoothArr(sp, Math.max(1, Math.round(fpsSample * 0.025)));
 }
 
 /* インパクト時刻の精密化。足速度ピークはボール接触の少し前に来るため、
@@ -805,7 +855,28 @@ export function refineImpact(rows, kick, imp, back, fpsSample, ball, videoW, vid
   // そこに固定する（ボール静止・足が接触した場面）。
   if (motionIdx !== null && isFinite(motionIdx)
     && motionIdx > back && Math.abs(motionIdx - imp) <= fpsSample * 0.35) {
-    return Math.max(back + 1, Math.min(hi, Math.round(motionIdx)));
+    let idx = Math.max(back + 1, Math.round(motionIdx));
+    // ボール走査は1/15秒間隔で、足がボールに着く前のフレームで
+    // 「動き出し」と判定されることがある（2026-12-12 実映像:
+    // 表示9.4秒・実際は9.467秒が動く前の最後のフレーム）。
+    // cue時点でつま先がまだボールから遠く、その後ぐっと近づくなら、
+    // 最も近づくフレームまで進める。
+    if (ball && videoW && videoH) {
+      const fx = col(rows, kick + '_toe_full_x');
+      const fy = col(rows, kick + '_toe_full_y');
+      const bx = ball.x * videoW, by = ball.y * videoH;
+      const distAt = (i) => (isFinite(fx[i]) && isFinite(fy[i]))
+        ? Math.hypot(fx[i] - bx, fy[i] - by) : Infinity;
+      const d0 = distAt(idx);
+      const hi2 = Math.min(rows.length - 1, idx + Math.round(fpsSample * 0.12));
+      let best = idx, bestD = d0;
+      for (let i = idx + 1; i <= hi2; i++) {
+        const d = distAt(i);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      if (best > idx && isFinite(d0) && bestD < d0 * 0.6) idx = best;
+    }
+    return idx;
   }
   if (ball && videoW && videoH) {
     const fx = col(rows, kick + '_toe_full_x');
@@ -829,6 +900,127 @@ export function refineImpact(rows, kick, imp, back, fpsSample, ball, videoW, vid
     }
   }
   return imp;
+}
+
+
+/* ---------- フレーム間補間によるインパクト推定（v0.3.4） ----------
+ * インパクトは一瞬で、スマホ60fpsでも接触はフレームとフレームの
+ * 間にある。表示フレームは従来どおり「ボールが動く前の最後の
+ * フレーム」とし、時刻とインパクト時指標だけを補間で推定する。
+ *  (1) つま先軌道: インパクト前後5点に2次式を当て、ボールへの
+ *      最接近時刻をフレーム間の分数で求める（ボール不明時は
+ *      つま先速度ピークの放物線補間）。
+ *  (2) ボール動き出し: 飛翔軌道を静止位置まで遡った接触時刻
+ *      （ball.js / ball_engine.py の tContact）。
+ * 両方が近ければ加重平均（ボール側を重く）、離れていれば
+ * ボール側を優先する。限界: 軌道の滑らかさ仮定とランドマーク
+ * 誤差に依存する推定であり、実測ではない（UI脚注に明記）。 */
+function quadFit(ts, vs) {
+  // 最小二乗で v = a t^2 + b t + c（t はインパクト中心の相対位置）
+  let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, y0 = 0, y1 = 0, y2 = 0;
+  ts.forEach((t, i) => {
+    const t2 = t * t;
+    s0++; s1 += t; s2 += t2; s3 += t2 * t; s4 += t2 * t2;
+    y0 += vs[i]; y1 += t * vs[i]; y2 += t2 * vs[i];
+  });
+  // 3x3 正規方程式をガウス消去で解く
+  const A = [[s4, s3, s2, y2], [s3, s2, s1, y1], [s2, s1, s0, y0]];
+  for (let c = 0; c < 3; c++) {
+    let piv = c;
+    for (let r = c + 1; r < 3; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+    if (Math.abs(A[piv][c]) < 1e-12) return null;
+    [A[c], A[piv]] = [A[piv], A[c]];
+    for (let r = 0; r < 3; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k < 4; k++) A[r][k] -= f * A[c][k];
+    }
+  }
+  return { a: A[0][3] / A[0][0], b: A[1][3] / A[1][1], c: A[2][3] / A[2][2] };
+}
+
+export function subFrameImpact(rows, kick, imp, fpsSample, ball, videoW, videoH, ballContactTime = null) {
+  const rowTime = (i) => {
+    const t = rows[i] && typeof rows[i].time_actual_s === 'number'
+      ? rows[i].time_actual_s : i / fpsSample;
+    return t;
+  };
+  // (1) つま先軌道の最接近（または速度ピーク）
+  let footFloat = null;
+  {
+    const fx = col(rows, kick + '_toe_full_x');
+    const fy = col(rows, kick + '_toe_full_y');
+    const ts = [], xs = [], ys = [];
+    for (let i = Math.max(0, imp - 2); i <= Math.min(rows.length - 1, imp + 2); i++) {
+      if (isFinite(fx[i]) && isFinite(fy[i])) { ts.push(i - imp); xs.push(fx[i]); ys.push(fy[i]); }
+    }
+    if (ts.length >= 3) {
+      const qx = quadFit(ts, xs), qy = quadFit(ts, ys);
+      if (qx && qy) {
+        const pos = (t) => [qx.a * t * t + qx.b * t + qx.c, qy.a * t * t + qy.b * t + qy.c];
+        let objective;
+        if (ball && videoW && videoH) {
+          const bx = ball.x * videoW, by = ball.y * videoH;
+          objective = (t) => { const [x, y] = pos(t); return Math.hypot(x - bx, y - by); };
+        } else {
+          objective = (t) => -Math.hypot(2 * qx.a * t + qx.b, 2 * qy.a * t + qy.b);
+        }
+        // [-1.5, 1.5] を細かく走査して最小点（黄金分割の前段として十分）
+        let bestT = 0, bestV = Infinity;
+        for (let t = -1.2; t <= 1.2001; t += 0.01) {
+          const v = objective(t);
+          if (v < bestV) { bestV = v; bestT = t; }
+        }
+        footFloat = imp + bestT;
+      }
+    }
+  }
+  // (2) ボール接触時刻 → サンプル位置（行時刻で線形補間）
+  let ballFloat = null;
+  if (ballContactTime !== null && isFinite(ballContactTime)) {
+    for (let i = 0; i < rows.length - 1; i++) {
+      const t0 = rowTime(i), t1 = rowTime(i + 1);
+      if (ballContactTime >= t0 && ballContactTime <= t1 && t1 > t0) {
+        ballFloat = i + (ballContactTime - t0) / (t1 - t0);
+        break;
+      }
+    }
+    if (ballFloat !== null && Math.abs(ballFloat - imp) > 2.5) ballFloat = null;
+  }
+  let indexFloat, method;
+  if (footFloat !== null && ballFloat !== null) {
+    if (Math.abs(footFloat - ballFloat) <= 1.5) {
+      indexFloat = ballFloat * 0.6 + footFloat * 0.4;
+      method = 'ボール軌道＋つま先軌道の補間';
+    } else {
+      indexFloat = ballFloat;
+      method = 'ボール軌道の補間';
+    }
+  } else if (ballFloat !== null) {
+    indexFloat = ballFloat; method = 'ボール軌道の補間';
+  } else if (footFloat !== null) {
+    indexFloat = footFloat; method = 'つま先軌道の補間';
+  } else {
+    indexFloat = imp; method = null;
+  }
+  indexFloat = Math.max(0, Math.min(rows.length - 1, indexFloat));
+  // 時刻も行時刻の補間で（スローモーション等でも実提示時刻に追随）
+  const lo = Math.floor(indexFloat), hi = Math.min(rows.length - 1, lo + 1);
+  const frac = indexFloat - lo;
+  const timeS = rowTime(lo) + (rowTime(hi) - rowTime(lo)) * frac;
+  return { indexFloat, timeS, method, footFloat, ballFloat };
+}
+
+/* フレーム間位置での指標値（前後の中央値を線形補間） */
+export function interpAt(rows, indexFloat, key) {
+  if (indexFloat === null || indexFloat === undefined || !isFinite(indexFloat)) return null;
+  const lo = Math.max(0, Math.min(rows.length - 1, Math.floor(indexFloat)));
+  const hi = Math.min(rows.length - 1, lo + 1);
+  const frac = indexFloat - lo;
+  const a = medAt(rows, lo, key), b = medAt(rows, hi, key);
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.round((a + (b - a) * frac) * 10) / 10;
 }
 
 function supportContact(rows, support, backswingI, fps) {
@@ -994,6 +1186,13 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
       ballInfo ? ballInfo.videoW : null,
       ballInfo ? ballInfo.videoH : null,
       speeds[kick], cueIdx);
+    // フレーム間補間: 表示フレーム（impact）はそのまま、時刻と
+    // インパクト時指標は補間位置で推定する
+    const sub = subFrameImpact(rows, kick, impact, fpsSample,
+      ballInfo ? ballInfo.ball : null,
+      ballInfo ? ballInfo.videoW : null,
+      ballInfo ? ballInfo.videoH : null,
+      ballInfo ? ballInfo.contactTime : null);
     trials.push({
       kick,
       support,
@@ -1001,7 +1200,14 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
       contact,
       backswing: back,
       impact,
-      footSpeedPeak: Math.round(both[imp] * 100) / 100,
+      impactFloat: sub.indexFloat,
+      impactTimeS: sub.timeS,
+      impactMethod: sub.method,
+      // 足の速さは蹴り足だけを見る（両足の最大だと軸足の踏み込みを
+      // 拾う）。インパクト直前〜直後のピークを取る。
+      footSpeedPeak: Math.round(Math.max(...speeds[kick].slice(
+        Math.max(0, imp - Math.round(fpsSample * 0.05)),
+        Math.min(rows.length, imp + 2)).filter(isFinite)) * 100) / 100,
     });
   }
   return trials;
@@ -1223,80 +1429,93 @@ export function estimateKickingFoot(rows, opts = {}) {
  * 大腿=腿上げ角度の変化、すね=すね角度の変化、足=つま先の速さ。
  * ピーク間隔の標準値は文献にほぼないため、順序と相対タイミングのみ見る。 */
 export function chainAnalysis(rows, t, fpsSample, fpsReal, direction = 1, angle = 'side') {
-  const from = Math.max(0, t.backswing - Math.round(fpsSample * 0.15), t.impact - Math.round(fpsSample * 0.6));
+  // 探索窓はインパクト前0.45秒〜直後0.05秒に制限（遠い山を拾わない）
+  const from = Math.max(0, t.backswing - Math.round(fpsSample * 0.15),
+    t.impact - Math.round(fpsSample * 0.45));
   const to = Math.min(rows.length - 1, t.impact + Math.round(fpsSample * 0.05));
+  // 角速度は約0.1秒窓のSavitzky-Golay微分で滑らかにする。
+  // 窓をサンプル数で固定するとfpsで効き方が変わり、ピーク時刻が
+  // 実行ごとに跳ねる（2026-12-12 ユーザー指摘）。
+  const win = timeWin(fpsSample, 0.1);
   const deriv = (key) => {
     const v = interp(col(rows, key));
-    const sm = movingAvg(v, 3);
-    return gradient(sm).map((g) => g * fpsReal); // °/秒（実時間）
+    return sgDeriv(v, win).map((g) => g * fpsReal); // °/秒（実時間）
   };
   const thighW = deriv(t.kick + '_thigh_lift_deg');
   const shankW = deriv(t.kick + '_shin_angle_deg');
-  const footSp = footSpeed(rows, t.kick, fpsReal, direction, angle === 'side', fpsSample);
+  const footSpRaw = footSpeed(rows, t.kick, fpsReal, direction, angle === 'side', fpsSample);
+  const footSp = sgSmooth(interp(footSpRaw), timeWin(fpsSample, 0.07));
+  // ピークは1点の最大ではなく、ピークの90%以上が続く区間の重心。
+  // 平らな山でも時刻が安定し、区間幅から不確かさも出せる。
   const peakIn = (arr) => {
-    let bi = from,
-      bv = -Infinity;
+    let bi = from, bv = -Infinity;
     for (let i = from; i <= to; i++) {
-      if (isFinite(arr[i]) && arr[i] > bv) {
-        bv = arr[i];
-        bi = i;
-      }
+      if (isFinite(arr[i]) && arr[i] > bv) { bv = arr[i]; bi = i; }
     }
-    return {
-      index: bi,
-      value: bv
-    };
+    if (!(bv > 0)) return { index: bi, indexFloat: bi, value: bv, uncertaintyMs: 0 };
+    const thr = bv * 0.9;
+    let lo = bi, hi = bi;
+    while (lo > from && isFinite(arr[lo - 1]) && arr[lo - 1] >= thr) lo--;
+    while (hi < to && isFinite(arr[hi + 1]) && arr[hi + 1] >= thr) hi++;
+    let sw = 0, sx = 0;
+    for (let i = lo; i <= hi; i++) {
+      const w = Math.max(0, arr[i] - thr) + bv * 0.01;
+      sw += w; sx += w * i;
+    }
+    const indexFloat = sw > 0 ? sx / sw : bi;
+    const uncertaintyMs = Math.round(Math.max(0.5, (hi - lo) / 2) / fpsReal * 1000);
+    return { index: Math.round(indexFloat), indexFloat, value: bv, uncertaintyMs };
   };
-  const thigh = peakIn(thighW),
-    shank = peakIn(shankW),
-    foot = peakIn(footSp);
-  const ms = (i) => Math.round((i - t.impact) / fpsReal * 1000);
-  const orderOk = thigh.index <= shank.index && shank.index <= foot.index;
+  const thigh = peakIn(thighW), shank = peakIn(shankW), foot = peakIn(footSp);
+  const ms = (pk) => Math.round((pk.indexFloat - t.impact) / fpsReal * 1000);
+  const thighMs = ms(thigh), shankMs = ms(shank), footMs = ms(foot);
+  // 20ms以内の逆転は誤差の範囲として「ほぼ同時」とみなし、
+  // 判定が実行ごとに裏返らないようにする。
+  const TOL_MS = 20;
+  const strictOk = thighMs <= shankMs && shankMs <= footMs;
+  const orderOk = thighMs <= shankMs + TOL_MS && shankMs <= footMs + TOL_MS;
   let judgment;
-  if (orderOk) judgment = '順序は綺麗です（股関節→膝→足）';
-  else if (shank.index < thigh.index) judgment = '膝が先に伸びています';
-  else if (foot.index < shank.index) judgment = '足先が先に動いています';
+  if (strictOk) judgment = '順序は綺麗です（股関節→膝→足）';
+  else if (orderOk) judgment = '順序は概ね綺麗です（ピークがほぼ同時です）';
+  else if (shankMs < thighMs - TOL_MS) judgment = '膝が先に伸びています';
+  else if (footMs < shankMs - TOL_MS) judgment = '足先が先に動いています';
   else judgment = '力の伝わり方が途切れています';
   // チャート用系列（最大値=1に正規化、インパクト=0ms）
   const series = (arr, peak) => {
     const pts = [];
     for (let i = from; i <= to; i++) {
-      pts.push([ms(i), peak.value > 0 && isFinite(arr[i]) ? Math.max(0, arr[i] / peak.value) : 0]);
+      pts.push([Math.round((i - t.impact) / fpsReal * 1000),
+        peak.value > 0 && isFinite(arr[i]) ? Math.max(0, arr[i] / peak.value) : 0]);
     }
     return pts;
   };
   return {
     orderOk,
+    strictOk,
     judgment,
+    toleranceMs: TOL_MS,
+    kickSide: t.kick,
+    impactIndex: t.impact,
+    impactTimeS: (typeof rows[t.impact].time_actual_s === 'number'
+      ? rows[t.impact].time_actual_s : rows[t.impact].time_s),
+    fpsSample, fpsReal,
     peaks: [{
-      key: 'thigh',
-      label: '股関節',
-      ms: ms(thigh.index),
-      value: Math.round(thigh.value)
+      key: 'thigh', label: '股関節', ms: thighMs,
+      value: Math.round(thigh.value), uncertaintyMs: thigh.uncertaintyMs,
     }, {
-      key: 'shank',
-      label: '膝（すね）',
-      ms: ms(shank.index),
-      value: Math.round(shank.value)
+      key: 'shank', label: '膝（すね）', ms: shankMs,
+      value: Math.round(shank.value), uncertaintyMs: shank.uncertaintyMs,
     }, {
-      key: 'foot',
-      label: '足',
-      ms: ms(foot.index),
-      value: Math.round(foot.value * 10) / 10
-    }, ],
+      key: 'foot', label: '足', ms: footMs,
+      value: Math.round(foot.value * 10) / 10, uncertaintyMs: foot.uncertaintyMs,
+    }],
     series: [{
-      key: 'thigh',
-      label: '股関節',
-      pts: series(thighW, thigh)
+      key: 'thigh', label: '股関節', pts: series(thighW, thigh),
     }, {
-      key: 'shank',
-      label: '膝（すね）',
-      pts: series(shankW, shank)
+      key: 'shank', label: '膝（すね）', pts: series(shankW, shank),
     }, {
-      key: 'foot',
-      label: '足',
-      pts: series(footSp, foot)
-    }, ],
+      key: 'foot', label: '足', pts: series(footSp, foot),
+    }],
   };
 }
 
@@ -1330,7 +1549,8 @@ function kickTrialMetrics(rows, t, fpsSample, fpsReal, opts) {
   // 軸足のすね角度（接地時。正=すねが後ろに倒れている＝ブレーキ）
   const supportShin = m(c, support + '_shin_angle_deg');
   const supportKneePlant = m(c, support + '_knee_angle_deg');
-  const supportKneeImpact = m(imp, support + '_knee_angle_deg');
+  const impF = (t.impactFloat !== null && t.impactFloat !== undefined) ? t.impactFloat : imp;
+  const supportKneeImpact = interpAt(rows, impF, support + '_knee_angle_deg');
   const knees = [];
   for (let i = c; i <= imp; i++) {
     const v = fnum(rows[i], support + '_knee_angle_deg');
@@ -1371,10 +1591,10 @@ function kickTrialMetrics(rows, t, fpsSample, fpsReal, opts) {
   // 骨盤の傾き（インパクト時。正=軸足側が高い）
   let pelvisTilt = null;
   {
-    const supY = m(imp, support + '_hip_full_y'),
-      kickY = m(imp, kick + '_hip_full_y');
-    const supX = m(imp, support + '_hip_full_x'),
-      kickX = m(imp, kick + '_hip_full_x');
+    const supY = interpAt(rows, impF, support + '_hip_full_y'),
+      kickY = interpAt(rows, impF, kick + '_hip_full_y');
+    const supX = interpAt(rows, impF, support + '_hip_full_x'),
+      kickX = interpAt(rows, impF, kick + '_hip_full_x');
     if (supY !== null && kickY !== null && supX !== null && kickX !== null) {
       const w = Math.abs(supX - kickX);
       if (w > 5) pelvisTilt = Math.round(Math.atan2(kickY - supY, w) * 180 / Math.PI * 10) / 10;
@@ -1404,9 +1624,11 @@ function kickTrialMetrics(rows, t, fpsSample, fpsReal, opts) {
     backswingHip: m(b, kick + '_hip_angle_deg'),
     backswingThigh: m(b, kick + '_thigh_lift_deg'),
     backswingKneeMin: kickKneesBack.length ? Math.round(Math.min(...kickKneesBack) * 10) / 10 : null,
-    impactKnee: m(imp, kick + '_knee_angle_deg'),
-    impactAnkle: m(imp, kick + '_ankle_angle_deg'),
-    trunkImpact: m(imp, 'trunk_lean_deg'),
+    impactKnee: interpAt(rows, impF, kick + '_knee_angle_deg'),
+    impactAnkle: interpAt(rows, impF, kick + '_ankle_angle_deg'),
+    trunkImpact: interpAt(rows, impF, 'trunk_lean_deg'),
+    impactTimeS: t.impactTimeS ?? null,
+    impactMethod: t.impactMethod ?? null,
     pelvisTilt,
     swingThrough,
     footSpeedPeak: t.footSpeedPeak,
@@ -1561,7 +1783,7 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
   const angle = opts.angle || 'side';
   const heightCm = opts.heightCm || KICK.speed.defaultHeightCm;
   const direction = opts.direction || 1;
-  const ballInfo = { ball: opts.ball || null, videoW: opts.videoW, videoH: opts.videoH, motionTime: opts.ballMotionTime ?? null };
+  const ballInfo = { ball: opts.ball || null, videoW: opts.videoW, videoH: opts.videoH, motionTime: opts.ballMotionTime ?? null, contactTime: opts.ballContactTime ?? null };
   let trials = findKickTrials(rows, fpsSample, fpsReal, opts.sideOverride || null, direction, angle, ballInfo);
   if (!trials.length) {
     // 人物が小さい映像等で検出が不安定な場合の緩和リトライ
@@ -1646,7 +1868,10 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
         red: [],
         highlight: hl,
         focus,
-        timeS: rows[idx].time_s,
+        timeS: kind === 'impact' && t.impactTimeS !== null && t.impactTimeS !== undefined
+          ? t.impactTimeS : rows[idx].time_s,
+        timeText: kind === 'impact' && t.impactTimeS !== null && t.impactTimeS !== undefined
+          ? `${t.impactTimeS.toFixed(3)}秒（補間推定）` : null,
       });
     }
   }
@@ -1819,12 +2044,22 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     ballKnown,
     ballSource: opts.ballSource || null,
     estBall: kickGate('estSpeed', angle) >= 2 ? estBall : null,
+    // 速度が出ない理由を区別する（真横なのに「この角度では」と
+    // 表示しない。2026-12-12 ローカル版で発覚）
+    estBallHold: (kickGate('estSpeed', angle) >= 2 && estBall) ? null
+      : kickGate('estSpeed', angle) < 2 ? 'angle'
+      : current.swingSpeedMs === null ? 'noFoot' : 'disagree',
     swingSpeedMs: current.swingSpeedMs,
     lastStepSpeed: current.lastStepSpeed,
     supportShin: current.supportShin,
+    supportKneePlant: current.supportKneePlant,
+    backswingThigh: current.backswingThigh,
+    impactKnee: current.impactKnee,
     impactAnkle: current.impactAnkle,
     pelvisTilt: current.pelvisTilt,
     chain: chainTrial ? chainTrial.metrics.chain : null,
+    impactTimeS: shown[0] ? shown[0].impactTimeS : null,
+    impactMethod: shown[0] ? shown[0].impactMethod : null,
     hasPrev: !!prev,
     prevDate: prev ? prev.date : null,
     variability: {

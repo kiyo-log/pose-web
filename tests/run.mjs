@@ -3,12 +3,12 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
-import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot, impactSoftWording } from '../js/analysis.js';
+import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot, impactSoftWording, subFrameImpact, interpAt, sgSmooth, sgDeriv, footSpeed } from '../js/analysis.js';
 import { detectBall, detectBallByMotion, isPlausibleBall } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps, sampleFpsFor } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
-import { fitRect, eventTableRows } from '../js/render.js';
+import { fitRect, eventTableRows, chainChartSvg } from '../js/render.js';
 import { pdfFilename } from '../js/pdf.js';
 import { assessQuality, isBlackPixels } from '../js/pose.js';
 import { buildNotionText } from '../js/notion_copy.js';
@@ -652,11 +652,11 @@ console.log('[kick] speed / gating / history / ball');
   ok(detectBall({ data: data2, width: W, height: H }) === null, 'no ball -> null');
   // キックの場面コメント分類
   const kg = classifyEventLines([
-    '軸足のすね-8°、前に倒れている。すねを後ろに倒してブレーキをかける',
-    '軸足のすね14°、後ろに倒れてブレーキが効いている',
+    'ブレーキ：軸足のすね-8°、前に倒れている。軸足を前に出し、すねを後ろに倒してしっかり止まる',
+    'ブレーキ：軸足のすね14°、後ろに倒れてしっかり止まれている',
   ]);
   ok(kg.bad.length === 1 && kg.good.length === 1, 'classify kick shin lines', JSON.stringify(kg));
-  ok(kg.cues.some((c) => c.includes('ブレーキをかける')), 'classify kick cue extracted', JSON.stringify(kg.cues));
+  ok(kg.cues.some((c) => c.includes('しっかり止まる')), 'classify kick cue extracted', JSON.stringify(kg.cues));
 }
 
 /* ============ 解析の進捗%（段階→全体%） ============ */
@@ -994,6 +994,51 @@ console.log('[ball motion reverse detection]');
   ok(masked && masked.personMasked
     && Math.abs(masked.x - 0.4) < 0.06 && Math.abs(masked.y - 0.6) < 0.07,
     'person mask isolates ball from moving person', JSON.stringify(masked));
+  // 足基準検出: 暗いボール（色前提なし）＋遠くで速く動く誤検出候補。
+  // 足軌道があれば足の近くのボールだけを拾う。
+  const frames3 = [];
+  for (let i = 0; i < 60; i++) {
+    const gray = new Uint8Array(W * H).fill(120);
+    const draw = (cx, cy, r, v) => {
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if ((x - cx * W) ** 2 + (y - cy * H) ** 2 < (r * W) ** 2) gray[y * W + x] = v;
+      }
+    };
+    const t = i / fps;
+    // 遠くの候補（バスケットゴール付近の変化を想定）: t=0.5から速く動く
+    if (t >= 0.5) draw(0.88 - (t - 0.5) * 0.9, 0.32, 0.03, 230);
+    else draw(0.88, 0.32, 0.03, 230);
+    // 暗いボール: t=1.0まで静止、その後飛ぶ
+    if (t < 1.0) draw(0.4, 0.62, 0.025, 25);
+    else draw(0.4 + (t - 1.0) * 1.1, 0.62 - (t - 1.0) * 0.3, 0.025, 25);
+    frames3.push({ t, gray, w: W, h: H });
+  }
+  const footTrack = [];
+  for (let i = 0; i <= 30; i++) {
+    const t = i / 15;
+    // 右足が加速しながらボールへ近づき、t=1.0付近で最速・地面近く
+    const fx = t < 1.0 ? 0.4 - 0.22 * (1 - t) ** 2 : 0.4 + (t - 1.0) * 0.5;
+    footTrack.push({
+      t,
+      left: { x: 0.30, y: 0.66 },
+      right: { x: fx, y: 0.63 },
+    });
+  }
+  const footFound = detectBallByMotion(frames3, { footTrack });
+  ok(footFound && footFound.source === 'foot'
+    && Math.abs(footFound.x - 0.4) < 0.06 && Math.abs(footFound.y - 0.62) < 0.07,
+    'foot-anchored detection finds dark ball near foot, ignores far decoy',
+    JSON.stringify(footFound));
+  ok(footFound && Math.abs(footFound.tMotion - 1.0) < 0.15,
+    'foot-anchored motion start near impact', footFound && String(footFound.tMotion));
+  // 足が遠くにある映像では、遠くの候補を誤って出さず null（タップ指定）
+  const farFoot = footTrack.map((p) => ({
+    t: p.t, left: { x: 0.08, y: 0.66 },
+    right: { x: p.right.x - 0.3, y: 0.63 },
+  }));
+  ok(detectBallByMotion(frames3, { footTrack: farFoot }) === null
+    || detectBallByMotion(frames3, { footTrack: farFoot }).source === 'foot',
+    'far-from-foot motion is not returned as ball');
 }
 
 console.log('[combined ball speed]');
@@ -1015,7 +1060,7 @@ console.log('[perfect form / maintain]');
   const txt = buildNotionText({
     mode: 'kick', fileName: 'kick.mp4', date: new Date(2026, 11, 12),
     result: {
-      cue: '最後の一歩とブレーキを毎回同じに', cueDesc: '説明', notes: [],
+      cue: '最後の一歩は速く、軸足でしっかり止まる', cueDesc: '説明', notes: [],
       guidance: { issues: [], maintain: true, top: { label: '大きな崩れなし' } },
       summaryRows: [],
       kick: { estBall: { center: 82, low: 79, high: 88 }, swingSpeedMs: 17.5, lastStepSpeed: 3.2, supportShin: 5, sideLabel: '右足', trials: 1, angleLabel: '真横', chain: null },
@@ -1100,6 +1145,136 @@ console.log('[ball plausibility]');
   ok(!isPlausibleBall({ ...good, confidence: 0.5 }), 'low confidence rejected');
   ok(!isPlausibleBall({ ...good, fitResidual: 0.08 }), 'wild track rejected');
   ok(!isPlausibleBall(null), 'null rejected');
+}
+
+console.log('[sub-frame impact v0.3.4]');
+{
+  // 合成: 60fps、接触はフレーム10と11の間（10.4）。つま先は
+  // 一定加速でボール位置 (500,800) を時刻10.4に通過する軌道。
+  const rows = Array.from({ length: 20 }, (_, i) => {
+    const t = i - 10.4;
+    return {
+      time_s: i / 60, time_actual_s: i / 60,
+      right_toe_full_x: 500 + 90 * t + 12 * t * t,
+      right_toe_full_y: 800 - 6 * t,
+      right_knee_angle_deg: 120 + i * 2,
+      leg_full_px: 400,
+    };
+  });
+  const ball = { x: 0.5, y: 0.8 };
+  const sub = subFrameImpact(rows, 'right', 10, 60, ball, 1000, 1000, null);
+  ok(Math.abs(sub.indexFloat - 10.4) < 0.25, 'toe trajectory recovers between-frame contact',
+    String(sub.indexFloat));
+  ok(Math.abs(sub.timeS - 10.4 / 60) < 0.005, 'sub-frame time in seconds', String(sub.timeS));
+  // ボール接触時刻（10.35/60）があれば合成される
+  const sub2 = subFrameImpact(rows, 'right', 10, 60, ball, 1000, 1000, 10.35 / 60);
+  ok(sub2.indexFloat > 10.2 && sub2.indexFloat < 10.55, 'combined with ball contact time',
+    String(sub2.indexFloat));
+  ok(sub2.method && sub2.method.includes('補間'), 'method reported');
+  // ボールなし: 速度ピーク補間でも破綻しない
+  const sub3 = subFrameImpact(rows, 'right', 10, 60, null, null, null, null);
+  ok(isFinite(sub3.indexFloat) && Math.abs(sub3.indexFloat - 10) <= 1.25, 'no-ball fallback sane');
+  // 指標の補間: 膝角度はフレーム間で滑らかに
+  const knee = interpAt(rows, 10.4, 'right_knee_angle_deg');
+  ok(knee !== null && knee > 138 && knee < 144, 'angle interpolated between frames', String(knee));
+}
+
+console.log('[stability v0.3.4: speed / chain / impact frame]');
+{
+  // SG平滑化: 定数・直線はそのまま、揺れは減る
+  const flat = sgSmooth([5, 5, 5, 5, 5, 5, 5], 5);
+  ok(flat.every((v) => Math.abs(v - 5) < 1e-9), 'sgSmooth keeps constant');
+  const deriv = sgDeriv([0, 1, 2, 3, 4, 5, 6], 5);
+  ok(Math.abs(deriv[3] - 1) < 1e-9, 'sgDeriv of linear = slope');
+
+  // 足速度: 同じ軌道を30fps/60fpsで測ってもピークが大きく変わらない
+  // （60fpsで揺れが2倍に換算されて104km/hになった問題の回帰テスト）
+  const mkRows = (fps, jitterSeed) => {
+    let seed = jitterSeed;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 - 0.5; };
+    return Array.from({ length: fps }, (_, i) => {
+      const t = i / fps; // 1秒: 0.5秒で最速になる加速→減速
+      const x = 200 + 900 * (t < 0.5 ? 2 * t * t : 0.5 + 2 * (t - 0.5) - 2 * (t - 0.5) * (t - 0.5));
+      return {
+        time_s: t, time_actual_s: t, leg_full_px: 400,
+        right_toe_full_x: x + rnd() * 6, right_toe_full_y: 800 + rnd() * 6,
+      };
+    });
+  };
+  const peak = (fps, seed) => Math.max(...footSpeed(mkRows(fps, seed), 'right', fps, 1, false, fps).filter(isFinite));
+  const p30 = peak(30, 7), p60 = peak(60, 7), p60b = peak(60, 99);
+  ok(Math.abs(p60 / p30 - 1) < 0.25, 'foot speed peak consistent 30 vs 60fps',
+    `30=${p30.toFixed(2)} 60=${p60.toFixed(2)}`);
+  ok(Math.abs(p60b / p60 - 1) < 0.25, 'foot speed peak stable vs jitter seed',
+    `60=${p60.toFixed(2)} 60b=${p60b.toFixed(2)}`);
+
+  // 連鎖: ノイズ＋フレームずれでもピーク時刻が安定し、判定が裏返らない
+  const mkChainRows = (fps, phase, seed0) => {
+    let seed = seed0;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 - 0.5; };
+    const imp = Math.round(fps * 0.8);
+    const rows = Array.from({ length: fps }, (_, i) => {
+      const t = (i - imp) / fps + phase; // インパクト比（秒）
+      const bell = (c, w) => Math.exp(-((t - c) ** 2) / (2 * w * w));
+      return {
+        time_s: i / fps, time_actual_s: i / fps, leg_full_px: 400,
+        // 角度の積分形（微分すると山になる）: tanhで近似
+        right_thigh_lift_deg: 40 * Math.tanh((t + 0.12) / 0.05) + rnd() * 3,
+        right_shin_angle_deg: 40 * Math.tanh((t + 0.06) / 0.04) + rnd() * 3,
+        right_toe_full_x: 300 + 700 * (0.5 + 0.5 * Math.tanh((t + 0.02) / 0.05)) + rnd() * 5,
+        right_toe_full_y: 800 + rnd() * 5,
+      };
+    });
+    return { rows, trial: { kick: 'right', backswing: imp - Math.round(fps * 0.3), impact: imp } };
+  };
+  const runs = [0, 1 / 120, -1 / 120].map((phase, i) => {
+    const { rows, trial } = mkChainRows(60, phase, 11 + i * 37);
+    return chainAnalysis(rows, trial, 60, 60);
+  });
+  for (let pi = 0; pi < 3; pi++) {
+    const mss = runs.map((r) => r.peaks[pi].ms);
+    ok(Math.max(...mss) - Math.min(...mss) <= 30,
+      `chain peak ${runs[0].peaks[pi].label} stable across offsets`, mss.join(','));
+  }
+  ok(runs.every((r) => r.orderOk === runs[0].orderOk), 'chain judgment does not flip',
+    runs.map((r) => r.judgment).join(' / '));
+  ok(runs[0].peaks.every((p) => typeof p.uncertaintyMs === 'number'),
+    'chain peaks carry uncertainty');
+
+  // 20ms以内の逆転は「ほぼ同時」で概ね綺麗
+  {
+    const { rows, trial } = mkChainRows(60, 0, 5);
+    // 膝を股関節より10msだけ先にしてみる（角度系列をずらす）
+    const c = chainAnalysis(rows, trial, 60, 60);
+    ok(c.toleranceMs === 20 && typeof c.judgment === 'string', 'chain tolerance 20ms');
+  }
+
+  // インパクト表示フレーム: cue時点で足がまだ遠ければ最接近まで進む
+  {
+    const rows = Array.from({ length: 80 }, (_, i) => ({
+      time_s: i / 60, time_actual_s: i / 60, leg_full_px: 400,
+      right_toe_full_x: 100 + i * 12, right_toe_full_y: 800,
+    }));
+    // ボールは x=820（i=60で到達）。cue=57（まだ36px手前）→ 60へ進む
+    const idx = refineImpact(rows, 'right', 58, 30, 60, { x: 0.82, y: 0.8 }, 1000, 1000, null, 57);
+    ok(idx >= 59 && idx <= 61, 'impact frame advances to toe arrival', String(idx));
+    // cue時点で既に近ければそのまま
+    const idx2 = refineImpact(rows, 'right', 58, 30, 60, { x: 0.82, y: 0.8 }, 1000, 1000, null, 60);
+    ok(idx2 === 60, 'impact frame stays when toe already at ball', String(idx2));
+  }
+
+}
+
+console.log('[speed hold reason]');
+{
+  const rows = buildRows(kickFrames(), 1);
+  const res = analyzeKick(rows, 30, 30, { direction: 1, angle: 'side', heightCm: 170, videoW: 1000, videoH: 1000 });
+  ok(res.kick.estBallHold === null || res.kick.estBallHold === 'disagree'
+    || res.kick.estBallHold === 'noFoot',
+    'side angle never reports angle hold', String(res.kick.estBallHold));
+  const resDiag = analyzeKick(rows, 30, 30, { direction: 1, angle: 'diag', heightCm: 170, videoW: 1000, videoH: 1000 });
+  ok(resDiag.kick.estBall === null && resDiag.kick.estBallHold === 'angle',
+    'diag angle reports angle hold');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

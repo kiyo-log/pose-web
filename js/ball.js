@@ -241,7 +241,7 @@ export function scoreMotionTracks(tracks, aspect, opts) {
       const frames = opts.grayFrames;
       const w = frames[0].w, h = frames[0].h;
       const cx = Math.round(tr[0].x * w), cy = Math.round(tr[0].y * h);
-      const rad = Math.max(4, Math.round(w * 0.035));
+      const rad = Math.max(3, Math.round(w * 0.02));
       const acts = [];
       for (let i = 1; i < frames.length; i++) {
         const t = frames[i].t;
@@ -275,12 +275,341 @@ export function scoreMotionTracks(tracks, aspect, opts) {
   return best;
 }
 
+/* =====================================================================
+ * 足基準検出（2026-12-12 ユーザー承認）
+ *
+ * 画面全体から動くものを探すとバスケットゴールや画面端の変化まで
+ * 拾ってしまう。骨格推定を先に回し、蹴り足が地面近くで最も速く
+ * なる時刻（インパクト候補）とその位置を基準に、足の近く・地面の
+ * 上で「静止していた塊が動き出す」変化だけを探す。
+ * ボールの色は前提にしない（白とは限らない）。色ではなく、
+ * 静止→動き出しの変化、丸さ・ボール程度の大きさ、背景との差分で
+ * そこに物があること、足との位置関係で判定する。
+ * ロジックは pose-local/ball_engine.py と同一。
+ * ===================================================================== */
+
+/* 骨格推定フレーム列から両足（つま先）の軌道を作る */
+export function footTrackFromFrames(frames, width, height) {
+  const track = [];
+  for (const fr of frames || []) {
+    if (!fr.lm) continue;
+    const pt = (name) => {
+      const p = fr.lm[name];
+      if (!p) return null;
+      return {
+        x: (fr.crop.x0 + p.x * fr.crop.box) / width,
+        y: (fr.crop.y0 + p.y * fr.crop.box) / height,
+      };
+    };
+    const left = pt('l_foot'), right = pt('r_foot');
+    if (left || right) {
+      track.push({
+        t: typeof fr.tActual === 'number' ? fr.tActual : fr.t,
+        left, right,
+      });
+    }
+  }
+  return track;
+}
+
+/* 蹴り足が地面近くで最も速くなる時刻をインパクト候補にする */
+export function impactCandidates(footTrack, aspect) {
+  if (!footTrack || footTrack.length < 5) return [];
+  const ys = [];
+  for (const p of footTrack) {
+    for (const s of ['left', 'right']) if (p[s]) ys.push(p[s].y);
+  }
+  if (ys.length < 8) return [];
+  ys.sort((a, b) => a - b);
+  const groundY = ys[Math.min(ys.length - 1, Math.floor(ys.length * 0.9))];
+  const med = (a) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
+  const cands = [];
+  for (const side of ['left', 'right']) {
+    const pts = footTrack.filter((p) => p[side])
+      .map((p) => [p.t, p[side].x, p[side].y]);
+    if (pts.length < 5) continue;
+    const sm = pts.map((p, i) => {
+      const seg = pts.slice(Math.max(0, i - 1), i + 2);
+      return [p[0], med(seg.map((q) => q[1])), med(seg.map((q) => q[2]))];
+    });
+    for (let i = 1; i < sm.length; i++) {
+      const dt = sm[i][0] - sm[i - 1][0];
+      if (dt <= 0 || dt > 0.25) continue;
+      const speed = Math.hypot(sm[i][1] - sm[i - 1][1],
+        (sm[i][2] - sm[i - 1][2]) * aspect) / dt;
+      const above = Math.max(0, groundY - sm[i][2]);
+      const groundW = 1 / (1 + (above / 0.09) ** 2);
+      cands.push({
+        t: sm[i][0], x: sm[i][1], y: sm[i][2], side,
+        speed, score: speed * groundW,
+      });
+    }
+  }
+  cands.sort((a, b) => b.score - a.score);
+  const picked = [];
+  for (const c of cands) {
+    if (c.speed < 0.35) continue;
+    if (picked.some((p) => Math.abs(c.t - p.t) < 0.6)) continue;
+    picked.push(c);
+    if (picked.length >= 4) break;
+  }
+  return picked;
+}
+
+/* 動き出し前にその場所が静止していたか（差分の中央値） */
+function preActivity(grayFrames, x, y, tOnset) {
+  const w = grayFrames[0].w, h = grayFrames[0].h;
+  const cx = Math.round(x * w), cy = Math.round(y * h);
+  const rad = Math.max(3, Math.round(w * 0.02));
+  const acts = [];
+  for (let i = 1; i < grayFrames.length; i++) {
+    const t = grayFrames[i].t;
+    if (t < tOnset - 0.85 || t > tOnset - 0.25) continue;
+    let sum = 0, cnt = 0;
+    for (let yy = Math.max(0, cy - rad); yy < Math.min(h, cy + rad); yy++) {
+      for (let xx = Math.max(0, cx - rad); xx < Math.min(w, cx + rad); xx++) {
+        sum += Math.abs(grayFrames[i].gray[yy * w + xx]
+          - grayFrames[i - 1].gray[yy * w + xx]);
+        cnt++;
+      }
+    }
+    if (cnt) acts.push(sum / cnt);
+  }
+  if (acts.length < 3) return null;
+  acts.sort((a, b) => a - b);
+  return acts[Math.floor(acts.length / 2)];
+}
+
+/* 動き出し直前、その場所に「物」があるか（背景との差分・色不問） */
+function presenceScore(grayFrames, x, y, tOnset, aspect) {
+  let pre = null, post = null;
+  for (const fr of grayFrames) {
+    if (fr.t <= tOnset - 0.02) pre = fr;
+    if (!post && fr.t >= tOnset + 0.35) post = fr;
+  }
+  if (!pre || !post) return null;
+  const w = pre.w, h = pre.h;
+  const mask = new Uint8Array(w * h);
+  const cx = Math.round(x * w), cy = Math.round(y * h);
+  const rad = Math.round(w * 0.12);
+  for (let yy = Math.max(0, cy - rad); yy < Math.min(h, cy + rad); yy++) {
+    for (let xx = Math.max(0, cx - rad); xx < Math.min(w, cx + rad); xx++) {
+      if (Math.abs(pre.gray[yy * w + xx] - post.gray[yy * w + xx]) > 30) {
+        mask[yy * w + xx] = 1;
+      }
+    }
+  }
+  let best = 0;
+  for (const c of motionComponents(mask, w, h)) {
+    const areaRatio = c.n / (w * h);
+    if (!(areaRatio > 0.0002 && areaRatio < 0.012)) continue;
+    if (c.bw > 0.11 || c.bh > 0.16) continue;
+    const d = Math.hypot(c.cx - x, (c.cy - y) * aspect);
+    if (d > 0.07) continue;
+    const ratio = c.bw / Math.max(1e-6, c.bh * aspect);
+    const roundW = Math.max(0, 1 - Math.abs(1 - ratio));
+    const fill = areaRatio / Math.max(1e-9, c.bw * c.bh);
+    const score = 0.45 * roundW + 0.35 * Math.min(1, fill / 0.7)
+      + 0.2 * Math.max(0, 1 - d / 0.07);
+    if (score > best) best = score;
+  }
+  return best;
+}
+
+/* 足基準でトラックを採点する */
+export function scoreTracksFoot(tracks, grayFrames, aspect, candidates) {
+  // インパクト候補は優先順位順に見る。上位候補に紐づくトラックが
+  // あれば、助走中の下位候補のトラックとは比べない。
+  for (const cand of candidates) {
+    const best = scoreTracksFootOne(tracks, grayFrames, aspect, cand);
+    if (best) return best;
+  }
+  return null;
+}
+
+function scoreTracksFootOne(tracks, grayFrames, aspect, cand) {
+  let best = null;
+  for (const tr of tracks) {
+    if (tr.length < 3) continue;
+    const dur = tr[tr.length - 1].t - tr[0].t;
+    if (dur <= 0 || dur > 1.6) continue;
+    const disp = Math.hypot(tr[tr.length - 1].x - tr[0].x,
+      (tr[tr.length - 1].y - tr[0].y) * aspect);
+    let path = 0;
+    for (let k = 1; k < tr.length; k++) {
+      path += Math.hypot(tr[k].x - tr[k - 1].x, (tr[k].y - tr[k - 1].y) * aspect);
+    }
+    const avgSpeed = path / dur;
+    if (disp < 0.10 || avgSpeed < 0.45) continue;
+    if (tr[0].y < 0.30 || tr[0].y > 0.96) continue;
+    const dt = tr[0].t - cand.t;
+    if (dt < -0.25 || dt > 0.35) continue;
+    const d = Math.hypot(tr[0].x - cand.x, (tr[0].y - cand.y) * aspect);
+    if (d > 0.20) continue;
+    const wgt = cand.score * Math.max(0, 1 - d / 0.20)
+      * Math.max(0, 1 - Math.abs(dt) / 0.5);
+    const anchor = { wgt, cand, d, dt };
+    let score = disp * Math.min(avgSpeed, 2);
+    const medBw = tr.map((p) => p.bw || 0.05).sort((a, b) => a - b)[Math.floor(tr.length / 2)];
+    score *= 0.04 / (0.04 + medBw);
+    const ns = tr.map((p) => p.n || 0).sort((a, b) => a - b);
+    if (ns[ns.length - 1] / Math.max(1, ns[Math.floor(ns.length / 2)]) > 2.5) score *= 0.45;
+    const act = preActivity(grayFrames, tr[0].x, tr[0].y, tr[0].t);
+    if (act !== null) {
+      if (act > 6) score *= 0.4;
+      else if (act < 2.5) score *= 1.35;
+    }
+    const presence = presenceScore(grayFrames, tr[0].x, tr[0].y, tr[0].t, aspect);
+    if (presence !== null) score *= 0.8 + 0.5 * presence;
+    score *= 0.6 + anchor.wgt;
+    if (!best || score > best.score) {
+      best = {
+        tr, score, disp, avgSpeed,
+        anchor: anchor.cand, anchorDist: anchor.d, presence,
+      };
+    }
+  }
+  return best;
+}
+
+/* 選ばれたトラックから結果を作る（足基準・逆算共通） */
+function buildBallResult(grayFrames, best, opts, personMasked, source) {
+  const w = grayFrames[0].w, h = grayFrames[0].h;
+  const aspect = h / w;
+  const tr = best.tr;
+  // 開始点は差分塊の重心（旧位置と新位置の中間付近）なので、
+  // 初速の半ステップ分だけ遡って動き出す前の位置とする
+  const dt01 = Math.max(0.001, tr[1].t - tr[0].t);
+  const vx = (tr[1].x - tr[0].x) / dt01;
+  const vy = (tr[1].y - tr[0].y) / dt01;
+  let x = Math.max(0, Math.min(1, tr[0].x - vx * dt01 * 0.2));
+  let y = Math.max(0, Math.min(1, tr[0].y - vy * dt01 * 0.2));
+  // 開始点の差分重心は蹴り足に引っ張られてずれる。ボールが去った後
+  // のフレームを背景として、動き出し直前フレームとの差分から
+  // 静止ボールの塊を探して補正する（色は前提にしない）。
+  {
+    const preIdx = tr[0].i - 1;
+    const fr = grayFrames[preIdx] || grayFrames[preIdx - 1];
+    const post = grayFrames.find((f) => f.t >= tr[0].t + 0.35);
+    if (fr && post) {
+      const mask = new Uint8Array(w * h);
+      for (let py = 0; py < h; py++) {
+        for (let px = 0; px < w; px++) {
+          if (Math.abs(px / w - x) > 0.14 || Math.abs(py / h - y) > 0.13) continue;
+          if (Math.abs(fr.gray[py * w + px] - post.gray[py * w + px]) > 30) {
+            mask[py * w + px] = 1;
+          }
+        }
+      }
+      const comps = motionComponents(mask, w, h).filter((c) => {
+        const areaRatio = c.n / (w * h);
+        return areaRatio > 0.0003 && areaRatio < 0.012
+          && c.bw < 0.09 && c.bh < 0.12;
+      }).sort((a, b) => Math.hypot(a.cx - x, (a.cy - y) * aspect)
+        - Math.hypot(b.cx - x, (b.cy - y) * aspect));
+      if (comps.length
+        && Math.hypot(comps[0].cx - x, (comps[0].cy - y) * aspect) < 0.035) {
+        x = comps[0].cx; y = comps[0].cy;
+      }
+    }
+  }
+  const areas = tr.map((p) => p.n).sort((a, b) => a - b);
+  const medArea = areas[Math.floor(areas.length / 2)];
+  const r = Math.max(0.012, Math.min(0.09, Math.sqrt(medArea / Math.PI) / w));
+  const confBase = best.anchor ? 0.63 : 0.55;
+  const confidence = Math.round(Math.min(0.95, confBase + best.score * 0.3) * 100) / 100;
+
+  // ボール直接追跡による速度: インパクト直後の数フレームを直線近似する。
+  // 最初の1点はモーションブラーで重心がずれるため除く。
+  // 速度近似はインパクト直後の数フレームだけ使う。奥行き方向へ
+  // 飛ぶと見かけの大きさが縮み、画面上の移動も実速度とずれるため。
+  const fitPts = (tr.length >= 5 ? tr.slice(1) : tr).slice(0, 6);
+  const linFit = (vals) => {
+    const n = fitPts.length;
+    const mt = fitPts.reduce((a, p) => a + p.t, 0) / n;
+    const mv = vals.reduce((a, v) => a + v, 0) / n;
+    let num = 0, den = 0;
+    fitPts.forEach((p, k) => { num += (p.t - mt) * (vals[k] - mv); den += (p.t - mt) ** 2; });
+    const slope = den > 0 ? num / den : 0;
+    const intercept = mv - slope * mt;
+    const residual = Math.sqrt(fitPts.reduce(
+      (a, p, k) => a + (vals[k] - (intercept + slope * p.t)) ** 2, 0) / n);
+    return { slope, intercept, residual };
+  };
+  const fitX = linFit(fitPts.map((p) => p.x));
+  const fitY = linFit(fitPts.map((p) => p.y * aspect));
+  const velocityNorm = Math.hypot(fitX.slope, fitY.slope); // 画面幅/秒
+  const fitResidual = Math.hypot(fitX.residual, fitY.residual);
+  // ボール径（画面幅比）: 飛翔中の差分塊の短い方の辺の中央値。
+  // 進行方向にはブラーで伸びるため、直交方向の大きさを使う。
+  const diams = tr.map((p) => Math.min(p.bw || 0, (p.bh || 0) * aspect))
+    .filter((d) => d > 0).sort((a, b) => a - b);
+  const diamNorm = diams.length ? diams[Math.floor(diams.length / 2)] : null;
+  // ボール径をスケール基準にした速度（5号球=直径約22cm、4号球=約20cm）
+  const ballDiameterCm = opts.ballDiameterCm || 22;
+  let ballSpeedMs = null;
+  if (diamNorm && diamNorm > 0.004 && velocityNorm > 0) {
+    const ms = velocityNorm / diamNorm * (ballDiameterCm / 100);
+    if (ms >= 3 && ms <= 45) ballSpeedMs = Math.round(ms * 10) / 10;
+  }
+  // 奥行き・魚眼の検出: 見かけのボール径が追跡中に大きく縮む、
+  // または軌道の直線近似残差が大きい場合は、画面奥へ飛んでいる
+  // （またはレンズ歪み）可能性が高い。その場合は速度を参考値として
+  // 幅を広げて表示する（analysis.js の combineBallSpeed）。
+  const diamAt = (p) => Math.min(p.bw || 0, (p.bh || 0) * aspect);
+  const head = tr.slice(0, Math.max(1, Math.floor(tr.length / 3))).map(diamAt).filter((d) => d > 0);
+  const tail = tr.slice(-Math.max(1, Math.floor(tr.length / 3))).map(diamAt).filter((d) => d > 0);
+  const med = (a) => a.length ? a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)] : null;
+  const diamHead = med(head), diamTail = med(tail);
+  const shrinkRatio = (diamHead && diamTail) ? diamTail / diamHead : 1;
+  const depthSuspected = shrinkRatio < 0.85 || fitResidual > 0.02;
+  // インパクト定義（2026-12-12 ユーザー決定）: 表示フレームは
+  // 「ボールが動く前の最後のフレーム」、インパクト時刻はそのフレームと
+  // 最初の動きフレームの境界。tMotion は最初の動きフレーム時刻。
+  const tMotion = tr[0].t;
+  const tImpactFrame = tr[0].i > 0 ? grayFrames[tr[0].i - 1].t : tMotion;
+  // フレーム間補間（v0.3.4）: 飛翔軌道の直線近似を静止位置まで
+  // 遡り、ボールが静止位置を離れた時刻（接触時刻）をフレーム間の
+  // 分数で推定する。60fpsでも接触はフレームとフレームの間にある。
+  let tContact = (tImpactFrame + tMotion) / 2;
+  {
+    const vx2 = fitX.slope, vy2 = fitY.slope;
+    const vv = vx2 * vx2 + vy2 * vy2;
+    if (vv > 0) {
+      const tBack = ((x - fitX.intercept) * vx2 + (y * aspect - fitY.intercept) * vy2) / vv;
+      const frameDt = Math.max(0.001, tMotion - tImpactFrame);
+      if (isFinite(tBack)) {
+        tContact = Math.max(tImpactFrame - frameDt * 0.5,
+          Math.min(tMotion + frameDt * 0.5, tBack));
+      }
+    }
+  }
+  return {
+    x, y, r, confidence, tMotion, tImpactFrame, tContact,
+    tImpact: tContact, personMasked,
+    trackFrames: tr.length, velocityNorm, fitResidual, diamNorm, ballSpeedMs,
+    shrinkRatio: Math.round(shrinkRatio * 100) / 100, depthSuspected,
+    source,
+    footAnchor: best.anchor ? {
+      t: best.anchor.t, x: best.anchor.x, y: best.anchor.y,
+      side: best.anchor.side, dist: best.anchorDist || 0,
+    } : null,
+  };
+}
+
 export function detectBallByMotion(grayFrames, opts = {}) {
   if (!grayFrames || grayFrames.length < 6) return null;
   const w = grayFrames[0].w, h = grayFrames[0].h;
   if (!w || !h) return null;
   const aspect = h / w;
   const plainTracks = buildMotionTracks(grayFrames, null);
+  // ①足基準（骨格推定の足軌道がある場合）が主
+  const candidates = opts.footTrack
+    ? impactCandidates(opts.footTrack, aspect) : [];
+  if (candidates.length) {
+    const footBest = scoreTracksFoot(plainTracks, grayFrames, aspect, candidates);
+    if (footBest) return buildBallResult(grayFrames, footBest, opts, false, 'foot');
+  }
   let best = null;
   let personMasked = false;
   if (opts.personBoxes && opts.personBoxes.length) {
@@ -316,99 +645,16 @@ export function detectBallByMotion(grayFrames, opts = {}) {
   if (!best) best = scoreMotionTracks(plainTracks, aspect, { ...opts, grayFrames });
   if (!best) return null;
 
-  const tr = best.tr;
-  // 開始点は差分塊の重心（旧位置と新位置の中間付近）なので、
-  // 初速の半ステップ分だけ遡って動き出す前の位置とする
-  const dt01 = Math.max(0.001, tr[1].t - tr[0].t);
-  const vx = (tr[1].x - tr[0].x) / dt01;
-  const vy = (tr[1].y - tr[0].y) / dt01;
-  let x = Math.max(0, Math.min(1, tr[0].x - vx * dt01 * 0.2));
-  let y = Math.max(0, Math.min(1, tr[0].y - vy * dt01 * 0.2));
-  // 開始点の差分重心は蹴り足に引っ張られてずれる。動き出し直前の
-  // フレームで、開始点近くの明るい塊（静止ボール）を探して補正する。
-  {
-    const preIdx = tr[0].i - 1;
-    const fr = grayFrames[preIdx] || grayFrames[preIdx - 1];
-    if (fr) {
-      const mask = new Uint8Array(w * h);
-      for (let py = 0; py < h; py++) {
-        for (let px = 0; px < w; px++) {
-          if (Math.abs(px / w - x) > 0.14 || Math.abs(py / h - y) > 0.13) continue;
-          if (fr.gray[py * w + px] > 185) mask[py * w + px] = 1;
-        }
-      }
-      const comps = motionComponents(mask, w, h).filter((c) => {
-        const areaRatio = c.n / (w * h);
-        return areaRatio > 0.0003 && areaRatio < 0.012
-          && c.bw < 0.09 && c.bh < 0.12;
-      }).sort((a, b) => Math.hypot(a.cx - x, (a.cy - y) * aspect)
-        - Math.hypot(b.cx - x, (b.cy - y) * aspect));
-      if (comps.length
-        && Math.hypot(comps[0].cx - x, (comps[0].cy - y) * aspect) < 0.035) {
-        x = comps[0].cx; y = comps[0].cy;
-      }
-    }
+  if (candidates.length) {
+    // 足基準で見つからず、逆算結果も足から遠い/時刻が合わないなら
+    // 誤った丸を出すよりタップ指定に回す
+    const tr0 = best.tr[0];
+    const nearFoot = candidates.some((c) => tr0.t - c.t >= -0.25
+      && tr0.t - c.t <= 0.35
+      && Math.hypot(tr0.x - c.x, (tr0.y - c.y) * aspect) <= 0.20);
+    if (!nearFoot) return null;
   }
-  const areas = tr.map((p) => p.n).sort((a, b) => a - b);
-  const medArea = areas[Math.floor(areas.length / 2)];
-  const r = Math.max(0.012, Math.min(0.09, Math.sqrt(medArea / Math.PI) / w));
-  const confidence = Math.round(Math.min(0.95, 0.55 + best.score * 0.35) * 100) / 100;
-
-  // ボール直接追跡による速度: インパクト直後の数フレームを直線近似する。
-  // 最初の1点はモーションブラーで重心がずれるため除く。
-  // 速度近似はインパクト直後の数フレームだけ使う。奥行き方向へ
-  // 飛ぶと見かけの大きさが縮み、画面上の移動も実速度とずれるため。
-  const fitPts = (tr.length >= 5 ? tr.slice(1) : tr).slice(0, 6);
-  const linFit = (vals) => {
-    const n = fitPts.length;
-    const mt = fitPts.reduce((a, p) => a + p.t, 0) / n;
-    const mv = vals.reduce((a, v) => a + v, 0) / n;
-    let num = 0, den = 0;
-    fitPts.forEach((p, k) => { num += (p.t - mt) * (vals[k] - mv); den += (p.t - mt) ** 2; });
-    const slope = den > 0 ? num / den : 0;
-    const intercept = mv - slope * mt;
-    const residual = Math.sqrt(fitPts.reduce(
-      (a, p, k) => a + (vals[k] - (intercept + slope * p.t)) ** 2, 0) / n);
-    return { slope, residual };
-  };
-  const fitX = linFit(fitPts.map((p) => p.x));
-  const fitY = linFit(fitPts.map((p) => p.y * aspect));
-  const velocityNorm = Math.hypot(fitX.slope, fitY.slope); // 画面幅/秒
-  const fitResidual = Math.hypot(fitX.residual, fitY.residual);
-  // ボール径（画面幅比）: 飛翔中の差分塊の短い方の辺の中央値。
-  // 進行方向にはブラーで伸びるため、直交方向の大きさを使う。
-  const diams = tr.map((p) => Math.min(p.bw || 0, (p.bh || 0) * aspect))
-    .filter((d) => d > 0).sort((a, b) => a - b);
-  const diamNorm = diams.length ? diams[Math.floor(diams.length / 2)] : null;
-  // ボール径をスケール基準にした速度（5号球=直径約22cm、4号球=約20cm）
-  const ballDiameterCm = opts.ballDiameterCm || 22;
-  let ballSpeedMs = null;
-  if (diamNorm && diamNorm > 0.004 && velocityNorm > 0) {
-    const ms = velocityNorm / diamNorm * (ballDiameterCm / 100);
-    if (ms >= 3 && ms <= 45) ballSpeedMs = Math.round(ms * 10) / 10;
-  }
-  // 奥行き・魚眼の検出: 見かけのボール径が追跡中に大きく縮む、
-  // または軌道の直線近似残差が大きい場合は、画面奥へ飛んでいる
-  // （またはレンズ歪み）可能性が高い。その場合は速度を参考値として
-  // 幅を広げて表示する（analysis.js の combineBallSpeed）。
-  const diamAt = (p) => Math.min(p.bw || 0, (p.bh || 0) * aspect);
-  const head = tr.slice(0, Math.max(1, Math.floor(tr.length / 3))).map(diamAt).filter((d) => d > 0);
-  const tail = tr.slice(-Math.max(1, Math.floor(tr.length / 3))).map(diamAt).filter((d) => d > 0);
-  const med = (a) => a.length ? a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)] : null;
-  const diamHead = med(head), diamTail = med(tail);
-  const shrinkRatio = (diamHead && diamTail) ? diamTail / diamHead : 1;
-  const depthSuspected = shrinkRatio < 0.85 || fitResidual > 0.02;
-  // インパクト定義（2026-12-12 ユーザー決定）: 表示フレームは
-  // 「ボールが動く前の最後のフレーム」、インパクト時刻はそのフレームと
-  // 最初の動きフレームの境界。tMotion は最初の動きフレーム時刻。
-  const tMotion = tr[0].t;
-  const tImpactFrame = tr[0].i > 0 ? grayFrames[tr[0].i - 1].t : tMotion;
-  return {
-    x, y, r, confidence, tMotion, tImpactFrame,
-    tImpact: (tImpactFrame + tMotion) / 2, personMasked,
-    trackFrames: tr.length, velocityNorm, fitResidual, diamNorm, ballSpeedMs,
-    shrinkRatio: Math.round(shrinkRatio * 100) / 100, depthSuspected,
-  };
+  return buildBallResult(grayFrames, best, opts, personMasked, 'motion');
 }
 
 /* 検出結果の妥当性チェック（v0.2.9）。

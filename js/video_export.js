@@ -152,7 +152,7 @@ export function classifyEventLines(lines) {
 export function buildPanelGroups(ev, modeLabel = 'スプリント') {
   const { good, bad, cues } = classifyEventLines(ev.lines);
   const maintainCue = modeLabel === 'キック'
-    ? '最後の一歩とブレーキを毎回同じに'
+    ? '最後の一歩は速く、軸足でしっかり止まる'
     : 'この形を速い走りでも再現する';
   const groups = [
     { label: 'いい点', color: '#146C2E', lines: good },
