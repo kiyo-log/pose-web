@@ -12,11 +12,11 @@
  *               実時間に依存する量の換算に使う。
  *   通常撮影（30fps）では両者は一致し、Python版と同等になる。
  * ===================================================================== */
-import { SPRINT, KICK, APP } from './config.js?v=0.3.7';
+import { SPRINT, KICK, APP } from './config.js?v=0.3.8';
 import {
   fnum, col, finiteVals, median, mean, percentile, smoothArr, medAt,
   strictPeaks, interp, movingAvg, gradient,
-} from './metrics.js?v=0.3.7';
+} from './metrics.js?v=0.3.8';
 
 const TOL = APP.judgeToleranceDeg;
 const fmt0 = (v) => (v === null || v === undefined ? '—' : Math.round(v) + '°');
@@ -201,7 +201,7 @@ export function armForwardPeakFrames(rows, side, direction, segments, fps) {
   for (const [a, b] of segments || []) for (let i = Math.max(0, a); i < Math.min(rows.length, b); i++) inSeg[i] = true;
   const win = Math.max(3, Math.round(fps * D.winFactor));
   const wx = smoothArr(col(rows, side + '_wrist_x_rel_shoulder_norm'))
-    .map((v, i) => (inSeg[i] ? v * direction : NaN));
+    .map((v, i) => (inSeg[i] ? v : NaN)); // wrist_x_relは進行方向が正で保存済み
   if (finiteVals(wx).length < 10) return [];
   const floor = percentile(wx, D.wristPct);
   return strictPeaks(wx, win, D.wristProm, floor);
@@ -1474,8 +1474,10 @@ export function chainAnalysis(rows, t, fpsSample, fpsReal, direction = 1, angle 
   const TOL_MS = 20;
   const strictOk = thighMs <= shankMs && shankMs <= footMs;
   const orderOk = thighMs <= shankMs + TOL_MS && shankMs <= footMs + TOL_MS;
+  const chainValid = [thigh, shank, foot].every((p) => Number.isFinite(p.value) && p.value > 0);
   let judgment;
-  if (strictOk) judgment = '順序は綺麗です（股関節→膝→足）';
+  if (!chainValid) judgment = '力の伝わりは判定できませんでした（データ不足）';
+  else if (strictOk) judgment = '順序は綺麗です（股関節→膝→足）';
   else if (orderOk) judgment = '順序は概ね綺麗です（ピークがほぼ同時です）';
   else if (shankMs < thighMs - TOL_MS) judgment = '膝が先に伸びています';
   else if (footMs < shankMs - TOL_MS) judgment = '足先が先に動いています';
@@ -1490,8 +1492,9 @@ export function chainAnalysis(rows, t, fpsSample, fpsReal, direction = 1, angle 
     return pts;
   };
   return {
-    orderOk,
-    strictOk,
+    orderOk: chainValid && orderOk,
+    strictOk: chainValid && strictOk,
+    valid: chainValid,
     judgment,
     toleranceMs: TOL_MS,
     kickSide: t.kick,
@@ -1543,7 +1546,7 @@ function kickTrialMetrics(rows, t, fpsSample, fpsReal, opts) {
       if (i > 0) vals.push(opts.direction * (sm[i] - sm[i - 1]) * fpsReal);
     }
     const v = vals.length ? Math.max(...vals) : null;
-    if (v !== null && scale) lastStepSpeed = Math.round(Math.max(0, v) * scale) / 100;
+    if (Number.isFinite(v) && scale) lastStepSpeed = Math.round(Math.max(0, v) * scale) / 100;
     if (lastStepSpeed !== null && lastStepSpeed > 12) lastStepSpeed = null; // あり得ない値は判定保留
   }
   // 軸足のすね角度（接地時。正=すねが後ろに倒れている＝ブレーキ）
@@ -1571,11 +1574,11 @@ function kickTrialMetrics(rows, t, fpsSample, fpsReal, opts) {
       const bx = opts.ball.x * opts.videoW;
       const by = opts.ball.y * opts.videoH;
       supportAP = Math.round(opts.direction * (ax - bx) * scale);
-      supportLat = Math.round(Math.abs(ax - bx) * scale + 4);
+      supportLat = opts.angle === 'rear' ? Math.round(Math.abs(ax - bx) * scale + 4) : null;
       // 妥当性チェック: 軸足から1m以上離れた「ボール」は誤検出とみなす
       // （真っ黒な確認画面等でボール位置がずれた場合に -135cm のような
       //  あり得ない値を出さないため）。判定保留にする。
-      if (Math.abs(supportAP) > 60 || supportLat > 80
+      if (Math.abs(supportAP) > 60 || (supportLat !== null && supportLat > 80)
         || Math.abs(by - ay) * scale > 80) {
         supportAP = null;
         supportLat = null;
@@ -1721,12 +1724,12 @@ function kickEventLines(kind, t, tm, angle) {
 
 /* ---------- 履歴（前回との変化） ---------- */
 export function appendHistory(list, entry, cap = 50) {
-  const arr = (list || []).filter((e) => !(entry.fileKey && e.fileKey === entry.fileKey));
+  const arr = (Array.isArray(list) ? list : []).filter((e) => e && typeof e === 'object' && !(entry.fileKey && e.fileKey === entry.fileKey));
   arr.push(entry);
   return arr.slice(-cap);
 }
 export function previousSameSide(list, side, fileKey = null) {
-  const arr = (list || []).filter((e) => e.side === side && (!fileKey || e.fileKey !== fileKey));
+  const arr = (Array.isArray(list) ? list : []).filter((e) => e && e.side === side && (!fileKey || e.fileKey !== fileKey));
   return arr.length ? arr[arr.length - 1] : null;
 }
 export function historyDiff(current, prev) {
@@ -1811,7 +1814,8 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     direction,
     ball: opts.ball || null,
     videoW: opts.videoW,
-    videoH: opts.videoH
+    videoH: opts.videoH,
+    angle
   };
   for (const t of trials) t.metrics = kickTrialMetrics(rows, t, fpsSample, fpsReal, mOpts);
   const shown = trials.slice(0, KICK.detect.maxTrialsShown);
@@ -1965,7 +1969,7 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     });
   }
   const chainTrial = shown[0];
-  if (kickGate('chain', angle) >= 1 && chainTrial && !chainTrial.metrics.chain.orderOk) {
+  if (kickGate('chain', angle) >= 1 && chainTrial && chainTrial.metrics.chain.valid && !chainTrial.metrics.chain.orderOk) {
     found.push({
       ...byId('kick_chain_broken'),
       prio: 2,
@@ -2022,7 +2026,7 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
       chip: 'いい点',
       text: !issues.length ?
         '大きな課題は見つかりませんでした。今の形を維持しながら、再現性を高めましょう' :
-        chainTrial && chainTrial.metrics.chain.orderOk ?
+        chainTrial && chainTrial.metrics.chain.valid && chainTrial.metrics.chain.orderOk ?
         '力の伝わる順序（股関節→膝→足）がそろっている' :
         '場面ごとのチェックで軸足とブレーキの形を確認'
     },

@@ -6,9 +6,10 @@ import { parseModeParam, analysisProgressPct, APP } from '../js/config.js';
 import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot, impactSoftWording, subFrameImpact, interpAt, sgSmooth, sgDeriv, footSpeed } from '../js/analysis.js';
 import { detectBall, detectBallByMotion, isPlausibleBall, ballNearFoot } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps, sampleFpsFor } from '../js/fps.js';
+import { armForwardPeakFrames } from '../js/analysis.js';
 import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
-import { fitRect, eventTableRows, chainChartSvg, sceneCropRect, drawKeyframe } from '../js/render.js';
+import { fitRect, eventTableRows, chainChartSvg, sceneCropRect, drawKeyframe, fmtVal } from '../js/render.js';
 import { pdfFilename } from '../js/pdf.js';
 import { assessQuality, isBlackPixels } from '../js/pose.js';
 import { buildNotionText } from '../js/notion_copy.js';
@@ -1334,6 +1335,35 @@ console.log('[speed hold reason]');
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   ok(html.includes('js/app.js?v=' + APP.version) && html.includes('css/style.css?v=' + APP.version),
     'index.html assets carry version');
+}
+
+{
+  // ループ検証1: 画角の縦横比・NaN表示・中立行の分類・履歴の型崩れ
+  for (const [W,H] of [[1920,1080],[1080,1080],[1080,1920]]) {
+    const c = sceneCropRect(0.4,0.2,0.6,0.8,null,640/480,W,H);
+    ok(Math.abs((c.bw*W)/(c.bh*H) - 640/480) < 0.01, `scene crop aspect preserved ${W}x${H}`);
+  }
+  ok(fmtVal(NaN,'°') === '—' && fmtVal(Infinity,'km/h') === '—', 'fmtVal hides NaN/Infinity');
+  const cls = classifyEventLines(['軸足の前後位置 +3cm（参考・正=奥）','この角度では判定できません']);
+  ok(cls.good.length === 0 && cls.bad.length === 0, 'neutral lines are not good points');
+  ok(previousSameSide('corrupt','r') === null, 'previousSameSide tolerates corrupt history');
+}
+
+{
+  // ループ検証4: 左向き走行の腕振り・連鎖データ不足・等速fps換算
+  const rows = Array.from({length: 90}, (_, i) => ({
+    l_wrist_x_rel_shoulder_norm: Math.sin(i / 90 * Math.PI * 4),
+    r_wrist_x_rel_shoulder_norm: -Math.sin(i / 90 * Math.PI * 4),
+  }));
+  const pkL = armForwardPeakFrames(rows, 'l', -1, [[0, 90]], 30);
+  ok(pkL.length >= 1 && pkL.every((i) => rows[i].l_wrist_x_rel_shoulder_norm > 0.8),
+    'arm peaks forward for leftward running', JSON.stringify(pkL));
+  ok(effectiveSampleFps(30, 30, 25) === 30, 'realtime 25fps not inflated');
+  ok(effectiveSampleFps(60, 240, 30) === 480, 'slow-mo ratio applied');
+  const nanRows = Array.from({length: 60}, (_, i) => ({ time_s: i / 30, time_actual_s: i / 30 }));
+  const ch = chainAnalysis(nanRows, { kick: 'r', backswing: 20, impact: 40 }, 30, 30, 1, 'side');
+  ok(ch.valid === false && !ch.judgment.includes('綺麗'), 'chain no-data not judged clean', ch.judgment);
+  ok(previousSameSide([null, {side:'r', a:1}], 'r').a === 1, 'history null entry tolerated');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

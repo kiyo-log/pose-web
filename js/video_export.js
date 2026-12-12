@@ -12,10 +12,10 @@
  * タイムライン計画（再生/静止の並び）は純粋関数として分離し、
  * ユニットテストで検証する。
  * ===================================================================== */
-import { APP } from './config.js?v=0.3.7';
-import { fullLandmarks, interp, movingAvg, LM_NAMES, firstDetectedIndex } from './metrics.js?v=0.3.7';
-import { drawSkeletonFrame, drawEventPanel, eventTableRows, fitRect, FONT_STACK } from './render.js?v=0.3.7';
-import { yieldPaint, waitPresentedFrame } from './pose.js?v=0.3.7';
+import { APP } from './config.js?v=0.3.8';
+import { fullLandmarks, interp, movingAvg, LM_NAMES, firstDetectedIndex } from './metrics.js?v=0.3.8';
+import { drawSkeletonFrame, drawEventPanel, eventTableRows, fitRect, FONT_STACK } from './render.js?v=0.3.8';
+import { yieldPaint, waitPresentedFrame } from './pose.js?v=0.3.8';
 
 export const UNSUPPORTED_MSG = 'このブラウザでは動画の生成に対応していません。Chrome/Safariの最新版でお試しください。';
 
@@ -81,10 +81,14 @@ export function buildEventTimeline(segRanges, events, freezeSec, rate = 0.5) {
   const included = [];
   let out = 0;
   const evs = (events || []).slice().sort((a, b) => a.timeS - b.timeS);
+  const seenEv = new Set();
   for (const [from, to] of segRanges || []) {
     let cursor = from;
     const segEvs = evs.filter((e) => e.timeS >= from - 0.1 && e.timeS <= to + 0.1);
     for (const e of segEvs) {
+      const key = e.timeS + '|' + (e.label || '');
+      if (seenEv.has(key)) continue; // 区間が重なっても同じ場面は1回だけ止める
+      seenEv.add(key);
       const at = Math.min(Math.max(e.timeS, from), to);
       if (at > cursor + 1e-6) {
         steps.push({ type: 'play', from: cursor, to: at, rate,
@@ -143,7 +147,8 @@ export function classifyEventLines(lines) {
     } else if (GOOD_RE.test(fact)) {
       good.push(fact);
     } else {
-      good.push(fact);
+      // 中立・参考・判定不能の行は、いい点にしない（出さない）
+      continue;
     }
   }
   return { good: good.slice(0, 3), bad: bad.slice(0, 3), cues: cues.slice(0, 2) };

@@ -305,9 +305,9 @@ td.cell-note{color:var(--on-surface-variant);font-size:13px}
 .quality-panel p{margin:6px 0}
 #quality-warnings p{color:#7A1A14;font-weight:500}
 /* 選択中動画の削除× */
-.selected-file{display:inline-flex;align-items:center;gap:8px}
+.selected-file{display:inline-flex;align-items:center;gap:8px;max-width:100%;overflow-wrap:anywhere}
 .clear-btn{border:none;background:rgba(255,255,255,.65);color:var(--on-primary-container);
-  width:26px;height:26px;border-radius:999px;font-size:17px;line-height:1;cursor:pointer;padding:0}
+  width:36px;height:36px;flex:none;border-radius:999px;font-size:17px;line-height:1;cursor:pointer;padding:0}
 .clear-btn:hover{background:#fff}
 
 /* 動画カード内の生成進捗（自動生成・手動生成共通） */

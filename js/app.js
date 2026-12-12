@@ -11,16 +11,16 @@
  * 設定項目は解析前の確認画面に集約し、自動判定の結果を
  * その場で直せるようにする。種目のデフォルトはキック。
  * ===================================================================== */
-import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js?v=0.3.7';
-import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, assessQuality, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer, IS_LOCAL } from './pose.js?v=0.3.7';
-import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js?v=0.3.7';
-import { movingSegments, analyzeSprint, classifyCameraAngle, estimateKickingFoot, analyzeKick, appendHistory, previousSameSide } from './analysis.js?v=0.3.7';
-import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK, footTrackFromFrames, ballNearFoot } from './ball.js?v=0.3.7';
-import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js?v=0.3.7';
-import { detectFpsFromFile, snapFps, effectiveSampleFps, sampleFpsFor } from './fps.js?v=0.3.7';
-import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js?v=0.3.7';
-import { buildNotionText } from './notion_copy.js?v=0.3.7';
-import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js?v=0.3.7';
+import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js?v=0.3.8';
+import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, assessQuality, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer, IS_LOCAL } from './pose.js?v=0.3.8';
+import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js?v=0.3.8';
+import { movingSegments, analyzeSprint, classifyCameraAngle, estimateKickingFoot, analyzeKick, appendHistory, previousSameSide } from './analysis.js?v=0.3.8';
+import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK, footTrackFromFrames, ballNearFoot } from './ball.js?v=0.3.8';
+import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js?v=0.3.8';
+import { detectFpsFromFile, snapFps, effectiveSampleFps, sampleFpsFor } from './fps.js?v=0.3.8';
+import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js?v=0.3.8';
+import { buildNotionText } from './notion_copy.js?v=0.3.8';
+import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js?v=0.3.8';
 
 const $ = (id) => document.getElementById(id);
 const video = $('src');
@@ -175,8 +175,9 @@ $('height-input').addEventListener('change', () => {
 
 const drop = $('drop');
 const fileInput = $('file');
-drop.addEventListener('click', () => fileInput.click());
+drop.addEventListener('click', (e) => { if (e.target.closest('#clear-file')) return; fileInput.click(); });
 drop.addEventListener('keydown', (e) => {
+  if (e.target.closest('#clear-file')) return;
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); }
 });
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
@@ -391,7 +392,12 @@ function angleDiagText(auto) {
  * 撮影角度・撮影fps・進行方向）を一通り行い、結果を1画面に並べて
  * 人間が間違いを直してから「この内容で解析する」で本解析に入る
  * （2026-12-12 ユーザー決定）。 */
-async function prepareCheck() {
+let preparePromise = null;
+function prepareCheck() {
+  preparePromise = prepareCheckInner();
+  return preparePromise;
+}
+async function prepareCheckInner() {
   if (!videoLoaded || running || !selectedFile) return;
   const key = checkKey();
   syncCheckItems();
@@ -764,6 +770,8 @@ $('ball-overlay').addEventListener('click', (e) => {
   const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
   ballPos = { x, y, r: ballPos ? ballPos.r : 0.03, source: 'tap' };
+  ballMotionTime = null; ballContactTime = null;
+  ballDirectMs = null; ballDepthSuspected = false;
   $('ball-status').textContent = 'タップで指定しました。';
   updateBallMarker();
 });
@@ -772,7 +780,9 @@ $('ball-frame').addEventListener('input', () => {
 });
 /* 確認画面で確定した内容を本解析の入力にする。
  * 確認済みの撮影角度・撮影fpsは、本解析側の自動判定で上書きしない。 */
-function confirmCheck() {
+async function confirmCheck() {
+  // 進行中の自動判定が同じ動画・推定器を使い終わるまで待つ（競合防止）
+  if (preparePromise) { try { await preparePromise; } catch (e) { /* ignore */ } }
   // 確認画面で選ばれている撮影角度を確定値として取り込む
   const checkedAngle = document.querySelector('input[name="angle"]:checked');
   if (checkedAngle) angle = checkedAngle.value;
@@ -810,7 +820,7 @@ function loadHistory() {
   try {
     const raw = localStorage.getItem(HISTORY_KEY);
     const arr = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr : [];
+    return Array.isArray(arr) ? arr.filter((e) => e && typeof e === 'object') : [];
   } catch (e) { return []; }
 }
 function saveHistory(list) {

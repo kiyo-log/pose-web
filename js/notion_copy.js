@@ -1,7 +1,7 @@
 /* Notion「解析記録_DB」に貼れる形のテキスト生成（純粋関数）。
  * 1解析=1行。フィールド一覧（プロパティ転記用）＋ページ本文用Markdown。
  * 前回比較はブラウザ保存ではなくNotion記録で行う（ユーザー決定）。 */
-import { fmtVal, rangeText } from './render.js?v=0.3.7';
+import { fmtVal, rangeText } from './render.js?v=0.3.8';
 
 export const NOTION_DB_URL =
   'https://app.notion.com/p/4347a2f3f62d8138b0dbec95edbc2cd2';
@@ -18,7 +18,9 @@ function sprintMetrics(result) {
   const elbow = get('肘角度');
   const avg = (r) => {
     if (!r) return null;
-    const vals = [r.L, r.R].filter((v) => v !== null && v !== undefined);
+    const vals = [[r.L, r.holdL], [r.R, r.holdR]]
+      .filter(([v, hold]) => !hold && typeof v === 'number' && isFinite(v))
+      .map(([v]) => v);
     return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10 : null;
   };
   return {

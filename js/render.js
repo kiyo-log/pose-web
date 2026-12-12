@@ -1,8 +1,8 @@
 /* =====================================================================
  * render.js — 結果描画（集計表・イベントカード・骨格再生・CSV）
  * ===================================================================== */
-import { COLORS, APP } from './config.js?v=0.3.7';
-import { fullLandmarks, firstDetectedIndex, interp, LM_NAMES, median, movingAvg } from './metrics.js?v=0.3.7';
+import { COLORS, APP } from './config.js?v=0.3.8';
+import { fullLandmarks, firstDetectedIndex, interp, LM_NAMES, median, movingAvg } from './metrics.js?v=0.3.8';
 
 const TOL = APP.judgeToleranceDeg;
 
@@ -78,7 +78,7 @@ export function rangeText(range, unit) {
   return `${range[0]}–${range[1]}${unit || ''}`;
 }
 export function fmtVal(v, unit, signed) {
-  if (v === null || v === undefined) return '—';
+  if (v === null || v === undefined || !isFinite(v)) return '—';
   const s = signed ? (v >= 0 ? '+' : '') + v.toFixed(2) : (Number.isInteger(v) ? String(v) : v.toFixed(1));
   return s + (unit || '');
 }
@@ -336,7 +336,7 @@ export async function renderEvents(el, events, metricFn, getKeyframe) {
     }
     table += '</tbody></table>';
     const tones = ev.lineTones || [];
-    body.innerHTML = `<h3>${ev.label} <span style="color:var(--muted);font-size:12px">${ev.timeS.toFixed(1)}秒</span></h3>`
+    body.innerHTML = `<h3>${ev.label} <span style="color:var(--on-surface-variant);font-size:12px">${isFinite(ev.timeS) ? ev.timeS.toFixed(1) : '—'}秒</span></h3>`
       + '<ul class="ev-lines">' + ev.lines.map((l, i) =>
         `<li class="tone-${tones[i] || 'neutral'}">${tones[i] === 'good' ? '👍 ' : tones[i] === 'bad' ? '🙅‍♂️ ' : ''}${l}</li>`).join('') + '</ul>' + table;
     card.appendChild(body);
@@ -345,6 +345,7 @@ export async function renderEvents(el, events, metricFn, getKeyframe) {
     try {
       const kf = await getKeyframe(ev.index);
       if (kf) drawKeyframe(canvas, kf.img, kf.lmFull, ev, kf.ball);
+      else throw new Error('no keyframe');
     } catch (e) {
       // 真っ黒のまま残さない: 理由を表示する
       const ctx = canvas.getContext('2d');
@@ -390,6 +391,10 @@ export function sceneCropRect(minX, minY, maxX, maxY, ball, ratio, W, H) {
       cx = (left + right) / 2;
     }
   }
+  // 画角の縦横比を保つ（独立に1で切ると画像が伸縮する）
+  bw = bh * (H / W) * ratio;
+  if (bw > 1) { bw = 1; bh = bw * (W / H) / ratio; }
+  if (bh > 1) { bh = 1; bw = bh * (H / W) * ratio; }
   const personCy = (minY + maxY) / 2;
   cy = Math.max(personCy - bh * 0.15, Math.min(personCy + bh * 0.15, cy));
   return { bw, bh, cx, cy };
@@ -406,7 +411,17 @@ export function drawKeyframe(canvas, img, lmFull, ev, ball) {
     minX = Math.min(minX, lmFull[k][0]); maxX = Math.max(maxX, lmFull[k][0]);
     minY = Math.min(minY, lmFull[k][1]); maxY = Math.max(maxY, lmFull[k][1]);
   }
-  if (!Object.keys(pts).length) { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); return; }
+  if (!Object.keys(pts).length) {
+    ctx.fillStyle = '#111'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (img.isBlackFrame) {
+      ctx.fillStyle = '#F0F4F9'; ctx.font = '500 16px sans-serif';
+      ctx.fillText('この場面の画像を取得できませんでした', 16, 32);
+    } else {
+      const sc = Math.min(canvas.width / W, canvas.height / H);
+      ctx.drawImage(img, (canvas.width - W * sc) / 2, (canvas.height - H * sc) / 2, W * sc, H * sc);
+    }
+    return;
+  }
   const { bw, bh, cx, cy } = sceneCropRect(minX, minY, maxX, maxY, ball, canvas.width / canvas.height, W, H);
   const x0 = Math.max(0, Math.min(1 - bw, cx - bw / 2)) * W;
   const y0 = Math.max(0, Math.min(1 - bh, cy - bh / 2)) * H;
@@ -696,33 +711,38 @@ export function drawEventPanel(ctx, p) {
     cy += 22;
     // コメント（いい点 / 悪い点 / 改善点）。下部の凡例と重ならないよう、
     // 行数予算を 改善点→悪い点→いい点 の優先順で配分してから描く。
+    // 折り返し後の行数で予算を配分する。改善点・悪い点を先に確保し、
+    // いい点は残りだけ（いい点が場所を食って改善点が消えないように）。
+    ctx.font = `400 20px ${FONT_STACK}`;
+    const availH = (y + h - 60) - cy;
     const drawGroups = (p.groups || []).filter((g) => g.lines && g.lines.length)
-      .map((g) => ({ ...g, lines: [...g.lines] }));
-    let lineBudget = 6;
-    const takeLines = (label, max) => {
+      .map((g) => ({ ...g, wrapped: g.lines.map((l) => wrapText(ctx, l, innerW)), lines: [] }));
+    const groupH = (g) => 38 + g.lines.reduce((a, wl) => a + wl.length * 27, 0) + 8;
+    let usedH = 0;
+    const allocate = (label, maxEntries) => {
       const g = drawGroups.find((x) => x.label === label);
       if (!g) return;
-      const n = Math.min(max, lineBudget, g.lines.length);
-      g.lines = g.lines.slice(0, n);
-      lineBudget -= n;
+      for (const wl of g.wrapped.slice(0, maxEntries)) {
+        const add = (g.lines.length ? 0 : 46) + wl.length * 27;
+        if (usedH + add > availH && g.lines.length) break;
+        if (usedH + add > availH && label === 'いい点') break;
+        g.lines.push(wl); usedH += add;
+      }
     };
-    takeLines('改善点', 2);
-    takeLines('悪い点', 3);
-    takeLines('いい点', 3);
+    allocate('改善点', 2);
+    allocate('悪い点', 3);
+    allocate('いい点', 3);
     for (const g of drawGroups) {
       if (!g.lines.length) continue;
-      if (cy > y + h - 160) break; // チップ＋最低1行が入らない場合は出さない
       panelChip(ctx, x + pad, cy, g.label, g.color);
       cy += 38;
       ctx.font = `400 20px ${FONT_STACK}`;
       ctx.fillStyle = g.label === 'いい点' ? GREEN : g.label === '悪い点' ? RED : INK;
-      for (const lineText of g.lines) {
-        for (const wl of wrapText(ctx, lineText, innerW)) {
-          if (cy > y + h - 105) break;
+      for (const wlArr of g.lines) {
+        for (const wl of wlArr) {
           ctx.fillText(wl, x + pad, cy + 20);
           cy += 27;
         }
-        if (cy > y + h - 105) break;
       }
       cy += 8;
     }

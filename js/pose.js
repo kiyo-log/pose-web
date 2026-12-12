@@ -10,14 +10,14 @@
  * （GitHub Pages 等）でもそのまま動く。
  * MediaPipe は Apache License 2.0（帰属は README に記載）。
  * ===================================================================== */
-import { LM_IDX, LM_NAMES, createCropTracker, correctLegSwap } from './metrics.js?v=0.3.7';
-import { APP } from './config.js?v=0.3.7';
+import { LM_IDX, LM_NAMES, createCropTracker, correctLegSwap } from './metrics.js?v=0.3.8';
+import { APP } from './config.js?v=0.3.8';
 
 /* detectForVideo のタイムスタンプは単調増加が必要。品質確認→本解析、
  * 再解析でも巻き戻らないよう、呼び出しごとに進める。 */
 let tsCursor = 0;
 
-const TASKS_VISION_URL = new URL('../vendor/vision_bundle.mjs?v=0.3.7', import.meta.url).href;
+const TASKS_VISION_URL = new URL('../vendor/vision_bundle.mjs?v=0.3.8', import.meta.url).href;
 const WASM_URL = new URL('../vendor/wasm', import.meta.url).href;
 const MODEL_URL = new URL('../vendor/pose_landmarker_full.task', import.meta.url).href;
 
@@ -167,6 +167,8 @@ export async function processVideo(video, landmarker, opts) {
     throw new Error('動画の情報を取得できませんでした。別の動画で試してください。');
   }
   const total = Math.max(1, Math.floor(duration / stepSec));
+  const tsBase = tsCursor;
+  tsCursor += Math.round(total * stepSec * 1000) + 1000; // 中止時も単調増加を保つ
   const canvas = document.createElement('canvas');
   canvas.width = 512; canvas.height = 512;
   const ctx = canvas.getContext('2d');
@@ -207,7 +209,7 @@ export async function processVideo(video, landmarker, opts) {
     ctx.drawImage(video, crop.x0, crop.y0, crop.box, crop.box, 0, 0, 512, 512);
     let lm = null;
     try {
-      const res = landmarker.detectForVideo(canvas, tsCursor + Math.round(i * stepSec * 1000));
+      const res = landmarker.detectForVideo(canvas, tsBase + Math.round(i * stepSec * 1000));
       if (res && res.landmarks && res.landmarks.length) {
         // 候補人物ごとに腰中心（画面全体に対する正規化座標）を求めて選ぶ
         const poses = res.landmarks.map((lms) => {
@@ -330,7 +332,6 @@ export async function processVideo(video, landmarker, opts) {
     processSample(i, presented);
     await report(i);
   }
-  tsCursor += Math.round(total * stepSec * 1000) + 1000;
   return { frames, width: W, height: H, duration, detected };
 }
 

@@ -12,8 +12,8 @@
  *   次のブロックと一緒に改ページ判定する
  * - 場面カードはWebデスクトップと同じ2列グリッド
  */
-import { FONT_STACK, wrapText, eventTableRows, isOut, fmtVal, rangeText } from './render.js?v=0.3.7';
-import { APP } from './config.js?v=0.3.7';
+import { FONT_STACK, wrapText, eventTableRows, isOut, fmtVal, rangeText } from './render.js?v=0.3.8';
+import { APP } from './config.js?v=0.3.8';
 
 export const PDF_TOKENS = {
   primary: '#0B57D0',
@@ -55,7 +55,7 @@ const LH = 1.6; // 日本語本文の行間
 
 function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
 }
 
 function makePage() {
@@ -327,7 +327,8 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
   if (notes.length) {
     const rows = notes.map((n) => {
       const tone = n.chip === 'いい点' ? 'good' : (n.chip === '悪い点' || n.chip === '改善点') ? 'bad' : 'info';
-      const textW = innerW - chipWidth(ctx(), (n.chip === 'いい点' || n.chip === '悪い点' || n.chip === '改善点' ? '👍 ' : '') + n.chip) - 28;
+      const icon = n.chip === 'いい点' ? '👍 ' : (n.chip === '悪い点' || n.chip === '改善点') ? '🙅‍♂️ ' : '';
+      const textW = innerW - chipWidth(ctx(), icon + n.chip) - 28;
       const lines = linesOf(ctx(), n.text, textW, FS.body, 500);
       return { n, tone, lines, h: Math.max(56, blockH(lines.length, FS.body)) };
     });
@@ -405,7 +406,7 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
     page.y += cardH + SECTION_GAP;
   } else if (result.kick) {
     const k = result.kick;
-    ensure(SECTION_TITLE_H + 320);
+    ensure(SECTION_TITLE_H + 520);
     page.y = sectionTitle(ctx(), '数値', MARGIN, page.y);
     // 主指標（Webの .kick-speed / .kick-main と同じ2面）。
     // カード高さは固定せず中身を実測する（固定300pxでは左カードの
@@ -415,13 +416,13 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
     const heroPad = 48;
     const heroInnerW = halfW - heroPad * 2;
     const mainRows = [
-      ['最後の一歩の速さ', k.lastStepSpeed !== null ? k.lastStepSpeed.toFixed(1) + ' m/s' : '—'],
-      ['軸足のすね角度', k.supportShin !== null ? Math.round(k.supportShin) + '°' : '—'],
+      ['最後の一歩の速さ', Number.isFinite(k.lastStepSpeed) ? k.lastStepSpeed.toFixed(1) + ' m/s' : '—'],
+      ['軸足のすね角度', Number.isFinite(k.supportShin) ? Math.round(k.supportShin) + '°' : '—'],
       ['蹴った足', `${k.sideLabel}（${k.trials}回）`],
       ['撮影角度', k.angleLabel],
     ];
     const rangeText2 = k.estBall ? `${k.estBall.low}〜${k.estBall.high} km/h` : '';
-    const footText = `足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'} m/s`;
+    const footText = `足の速さ ${Number.isFinite(k.swingSpeedMs) ? k.swingSpeedMs.toFixed(1) : '—'} m/s`;
     const leftH = heroPad * 2 + 44 /* 見出し */ + 16
       + (k.estBall
         ? 104 /* 大きな数値 */ + 14
@@ -469,6 +470,7 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
     const prevNote = k.hasPrev
       ? '前回比は同じ側の前回記録との差です。'
       : '前回の記録はありません。次回から変化が見られます。';
+    ensure(90);
     page.y += wrapped(ctx(), prevNote, MARGIN, page.y, CONTENT_W,
       { size: FS.small, color: T.onSurfaceVariant }) + 28;
 
@@ -476,11 +478,11 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
       r.label,
       r.holdText ? { text: r.holdText, color: T.onSurfaceVariant }
         : fmtVal(r.value, r.unit) + (r.reference ? '（参考）' : ''),
-      r.holdText || r.diff === null || r.diff === undefined ? '—'
+      r.holdText || !Number.isFinite(r.diff) ? '—'
         : (r.diff > 0 ? '+' : '') + (Number.isInteger(r.diff) ? r.diff : r.diff.toFixed(1)) + (r.unit || ''),
       { text: r.note || '', color: T.onSurfaceVariant },
     ]);
-    const cols = [{ w: 400, wrap: true }, { w: 260, align: 'right' },
+    const cols = [{ w: 400, wrap: true }, { w: 260, align: 'right', wrap: true },
       { w: 170, align: 'right' }, { w: 472, wrap: true }];
     const tableOpts = { size: 29, headSize: 26, rowH: 64 };
     const cardH = CARD_PAD * 2
@@ -641,9 +643,9 @@ function drawSceneCard(ctx, c, x, y, w, h) {
     ctx.save();
     ctx.beginPath();
     try {
-      ctx.roundRect(x, y, w, c.imgH, [44, 44, 0, 0]);
+      if (ctx.roundRect) ctx.roundRect(x, y, w, c.imgH, [44, 44, 0, 0]); else ctx.rect(x, y, w, c.imgH);
     } catch {
-      ctx.roundRect(x, y, w, c.imgH, 44);
+      if (ctx.roundRect) ctx.roundRect(x, y, w, c.imgH, 44); else ctx.rect(x, y, w, c.imgH);
     }
     ctx.clip();
     ctx.drawImage(c.img, x, y, w, c.imgH);

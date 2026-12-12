@@ -211,7 +211,11 @@ export function effectiveSampleFps(sampleFps, captureFps, playbackFps) {
   if (!sampleFps || sampleFps <= 0) return 30;
   if (!captureFps || captureFps <= 0) return sampleFps;
   if (!playbackFps || playbackFps <= 0) return sampleFps;
-  return sampleFps * captureFps / playbackFps;
+  const ratio = captureFps / playbackFps;
+  // 25fps動画を30と判定した場合のような等速動画では比を1にする
+  // （そのまま掛けると速度・ピッチが2割膨らむ）
+  if (ratio > 0.8 && ratio < 1.25) return sampleFps;
+  return sampleFps * ratio;
 }
 
 /* 解析サンプリングレート（再生時間あたり）。

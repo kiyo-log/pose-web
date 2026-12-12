@@ -58,7 +58,7 @@ export function fnum(row, key) {
 export function col(rows, key) {
   return rows.map((r) => { const v = fnum(r, key); return v === null ? NaN : v; });
 }
-export function finiteVals(a) { return a.filter((v) => isFinite(v)); }
+export function finiteVals(a) { return a.filter((v) => typeof v === 'number' && isFinite(v)); }
 export function median(a) {
   const v = finiteVals(a).slice().sort((x, y) => x - y);
   if (!v.length) return null;
@@ -206,7 +206,9 @@ export function buildRows(frames, direction) {
       }
       const hipMid = [(P.l_hip[0] + P.r_hip[0]) / 2, (P.l_hip[1] + P.r_hip[1]) / 2];
       const shMid = [(P.l_sh[0] + P.r_sh[0]) / 2, (P.l_sh[1] + P.r_sh[1]) / 2];
-      const leg = dist(P.l_hip, P.l_knee) + dist(P.l_knee, P.l_ank);
+      const legL = dist(P.l_hip, P.l_knee) + dist(P.l_knee, P.l_ank);
+      const legR = dist(P.r_hip, P.r_knee) + dist(P.r_knee, P.r_ank);
+      const leg = Math.max(legL, legR); // 片脚が隠れて潰れても正規化を壊さない
       const torso = dist(shMid, hipMid);
       row.hip_mid_x = r1(hipMid[0]); row.hip_mid_y = r1(hipMid[1]);
       row.hip_full_x = r1(fr.crop.x0 + hipMid[0] * fr.crop.box / OUT);
