@@ -1078,13 +1078,13 @@ console.log('[perfect form / maintain]');
 console.log('[impact soft wording consistency]');
 {
   const kneeOnly = impactSoftWording(true, false);
-  ok(kneeOnly.point === '膝が伸びた位置で当てる' && kneeOnly.pointDesc.includes('伸び切る手前') && !kneeOnly.label.includes('足首が曲がる'),
+  ok(kneeOnly.point === '膝が伸びた位置でボールに当てる' && kneeOnly.pointDesc.includes('伸び切る手前') && !kneeOnly.label.includes('足首が曲がる'),
     'knee bad / ankle good: cue names knee only', JSON.stringify(kneeOnly));
   const ankleOnly = impactSoftWording(false, true);
-  ok(ankleOnly.point === '足首を固めて当てる',
+  ok(ankleOnly.point === '足首を固めてボールに当てる',
     'ankle bad / knee good: cue names ankle only', JSON.stringify(ankleOnly));
   const both = impactSoftWording(true, true);
-  ok(both.point === '膝が伸びた位置で、足首を固めて当てる',
+  ok(both.point === '膝が伸びた位置で、足首を固めてボールに当てる',
     'both bad: combined cue', JSON.stringify(both));
 }
 

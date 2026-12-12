@@ -1697,16 +1697,16 @@ function kickEventLines(kind, t, tm, angle) {
     }
     if (tm.impactKnee !== null && gate('impactKnee') >= 0) {
       if (tm.impactKnee >= KICK.issue.impactKneeBentDeg) {
-        push('good', `${kj}膝${Math.round(tm.impactKnee)}°、伸びて当たっている`);
+        push('good', `${kj}膝${Math.round(tm.impactKnee)}°、伸びた位置でボールに当たっている`);
       } else {
-        push('bad', `${kj}膝${Math.round(tm.impactKnee)}°、曲がったまま当たっている。膝が伸びた位置で当てる`);
+        push('bad', `${kj}膝${Math.round(tm.impactKnee)}°、曲がったままボールに当たっている。膝が伸びた位置でボールに当てる`);
       }
     }
     if (tm.impactAnkle !== null) {
       if (tm.impactAnkle >= KICK.issue.impactAnkleSoftDeg) {
-        push('good', `${kj}足首${Math.round(tm.impactAnkle)}°、固めて当たっていて蹴り足が重い`);
+        push('good', `${kj}足首${Math.round(tm.impactAnkle)}°、固めてボールに当たっていて蹴り足が重い`);
       } else {
-        push('bad', `${kj}足首${Math.round(tm.impactAnkle)}°、足首が負けている。足首を固めて当てる`);
+        push('bad', `${kj}足首${Math.round(tm.impactAnkle)}°、足首が負けている。足首を固めてボールに当てる`);
       }
     }
     if (tm.swingThrough !== null) {
@@ -1749,10 +1749,10 @@ export function impactSoftWording(kneeBad, ankleBad) {
   if (kneeBad && ankleBad) {
     return {
       label: 'インパクトで膝・足首が曲がる（蹴り足が「軽い」）',
-      drill: '壁当てで膝・足首を伸ばして当てる反復',
-      point: '膝が伸びた位置で、足首を固めて当てる',
+      drill: '壁当てで膝・足首を伸ばしてボールに当てる反復',
+      point: '膝が伸びた位置で、足首を固めてボールに当てる',
       pointDesc: '当たる瞬間に膝が曲がっていると力が逃げ、足首が負けると蹴り足が軽くなります。膝が伸び切る手前でボールに当て、足首を固めたまま足全体でボールを捉えてください。',
-      guide: '膝が伸びた位置で、足首を固めて当てる',
+      guide: '膝が伸びた位置で、足首を固めてボールに当てる',
       checkCriterion: 'インパクト時膝・足首角度が前回より伸びる',
       checkText: 'インパクト時膝角度・足首角度が前回より伸びているか',
     };
@@ -1760,10 +1760,10 @@ export function impactSoftWording(kneeBad, ankleBad) {
   if (kneeBad) {
     return {
       label: 'インパクトで膝が曲がる（蹴り足が「軽い」）',
-      drill: '壁当てで膝が伸びた位置で当てる反復',
-      point: '膝が伸びた位置で当てる',
+      drill: '壁当てで膝が伸びた位置でボールに当てる反復',
+      point: '膝が伸びた位置でボールに当てる',
       pointDesc: '当たる瞬間に膝が曲がっていると、力が逃げて蹴り足が軽くなります。膝が伸び切る手前でボールに当てるイメージで、足全体でボールを捉えてください。足首の固さは保てているので、そのままにしましょう。',
-      guide: '膝が伸びた位置で当てる',
+      guide: '膝が伸びた位置でボールに当てる',
       checkCriterion: 'インパクト時膝角度が前回より伸びる',
       checkText: 'インパクト時膝角度が前回より伸びているか',
     };
@@ -1771,9 +1771,9 @@ export function impactSoftWording(kneeBad, ankleBad) {
   return {
     label: 'インパクトで足首が曲がる（蹴り足が「軽い」）',
     drill: '壁当てで足首固定の反復',
-    point: '足首を固めて当てる',
+    point: '足首を固めてボールに当てる',
     pointDesc: '当たる瞬間に足首が負けると、蹴り足が軽くなってボールに力が伝わりません。膝の伸びは保てているので、足首を固めたまま、足全体でボールを捉えてください。',
-    guide: '足首を固めて当てる',
+    guide: '足首を固めてボールに当てる',
     checkCriterion: 'インパクト時足首角度が前回より伸びる',
     checkText: 'インパクト時足首角度が前回より伸びているか',
   };
@@ -2025,7 +2025,12 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
         chainTrial && chainTrial.metrics.chain.orderOk ?
         '力の伝わる順序（股関節→膝→足）がそろっている' :
         '場面ごとのチェックで軸足とブレーキの形を確認'
-    }, {
+    },
+    ...(issues.length ? [{
+      chip: '改善点',
+      text: issues[0].label + (issues[0].valueText ? `（${issues[0].valueText}）` : ''),
+    }] : []),
+    {
       chip: '次に試すこと',
       text: top ? `${top.drill}（意識ポイント：${top.point}）` : '場面ごとのチェックを確認'
     }, ];

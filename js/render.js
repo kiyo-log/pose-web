@@ -230,7 +230,7 @@ function renderKickSummary(result) {
     + '表示する場面はボールが動く前の最後のフレームです。</p>';
   // 力の伝わり: チャート＋一言判定（数値は詳細として下に）
   if (k.chain) {
-    html += '<div class="chain-block"><h3 class="dl-title">力の伝わり</h3>'
+    html += '<div class="chain-block"><h3 class="dl-title chain-title">力の伝わり</h3>'
       + `<p class="chain-judgment">${k.chain.judgment}</p>`
       + chainChartSvg(k.chain)
       + '<p class="privacy">股関節→膝→足の順にピークが来ると、力の伝わりが綺麗です。'
@@ -243,8 +243,8 @@ function renderKickSummary(result) {
 
 export function renderNotes(el, notes, guidance) {
   let html = notes.map((n) => {
-    const tone = n.chip === 'いい点' ? ' tone-good' : n.chip === '悪い点' ? ' tone-bad' : '';
-    const icon = n.chip === 'いい点' ? '👍 ' : n.chip === '悪い点' ? '🙅‍♂️ ' : '';
+    const tone = n.chip === 'いい点' ? ' tone-good' : (n.chip === '悪い点' || n.chip === '改善点') ? ' tone-bad' : '';
+    const icon = n.chip === 'いい点' ? '👍 ' : (n.chip === '悪い点' || n.chip === '改善点') ? '🙅‍♂️ ' : '';
     return `<div class="note-line${tone}"><span class="chip${tone}">${icon}${n.chip}</span>${n.text}</div>`;
   }).join('');
   // 試すドリルと、次回チェックする数値（課題→ドリル→意識ポイント→次回チェック）

@@ -291,6 +291,7 @@ video#src{display:none}
 .kick-main-sub{font-size:13px;color:var(--on-surface-variant);justify-content:flex-start!important}
 td.cell-note{color:var(--on-surface-variant);font-size:13px}
 .chain-block{margin-top:22px}
+.chain-title{font-size:26px;font-weight:700;margin:0 0 10px}
 .chain-judgment{font-size:18px;font-weight:500;margin:6px 0 10px}
 .chain-chart{width:100%;height:auto;background:var(--surface-container-low);border-radius:16px}
 

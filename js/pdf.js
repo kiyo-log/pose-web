@@ -326,8 +326,8 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
   const notes = result.notes || [];
   if (notes.length) {
     const rows = notes.map((n) => {
-      const tone = n.chip === 'いい点' ? 'good' : n.chip === '悪い点' ? 'bad' : 'info';
-      const textW = innerW - chipWidth(ctx(), (n.chip === 'いい点' || n.chip === '悪い点' ? '👍 ' : '') + n.chip) - 28;
+      const tone = n.chip === 'いい点' ? 'good' : (n.chip === '悪い点' || n.chip === '改善点') ? 'bad' : 'info';
+      const textW = innerW - chipWidth(ctx(), (n.chip === 'いい点' || n.chip === '悪い点' || n.chip === '改善点' ? '👍 ' : '') + n.chip) - 28;
       const lines = linesOf(ctx(), n.text, textW, FS.body, 500);
       return { n, tone, lines, h: Math.max(56, blockH(lines.length, FS.body)) };
     });
@@ -343,7 +343,7 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
         hairline(ctx(), MARGIN + CARD_PAD, cy, innerW);
         cy += 22;
       }
-      const chipIcon = r.n.chip === 'いい点' ? '👍 ' : r.n.chip === '悪い点' ? '🙅‍♂️ ' : '';
+      const chipIcon = r.n.chip === 'いい点' ? '👍 ' : (r.n.chip === '悪い点' || r.n.chip === '改善点') ? '🙅‍♂️ ' : '';
       const cw = chip(ctx(), chipIcon + r.n.chip, MARGIN + CARD_PAD, cy, r.tone);
       const color = r.tone === 'good' ? T.good : r.tone === 'bad' ? T.bad : T.onSurface;
       r.lines.forEach((ln, li) => {
