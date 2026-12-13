@@ -11,16 +11,16 @@
  * 設定項目は解析前の確認画面に集約し、自動判定の結果を
  * その場で直せるようにする。種目のデフォルトはキック。
  * ===================================================================== */
-import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js?v=0.3.8';
-import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, assessQuality, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer, IS_LOCAL } from './pose.js?v=0.3.8';
-import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js?v=0.3.8';
-import { movingSegments, analyzeSprint, classifyCameraAngle, estimateKickingFoot, analyzeKick, appendHistory, previousSameSide } from './analysis.js?v=0.3.8';
-import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK, footTrackFromFrames, ballNearFoot } from './ball.js?v=0.3.8';
-import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js?v=0.3.8';
-import { detectFpsFromFile, snapFps, effectiveSampleFps, sampleFpsFor } from './fps.js?v=0.3.8';
-import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js?v=0.3.8';
-import { buildNotionText } from './notion_copy.js?v=0.3.8';
-import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js?v=0.3.8';
+import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js?v=0.3.9';
+import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, assessQuality, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer, IS_LOCAL } from './pose.js?v=0.3.9';
+import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js?v=0.3.9';
+import { movingSegments, analyzeSprint, classifyCameraAngle, estimateKickingFoot, analyzeKick, appendHistory, previousSameSide } from './analysis.js?v=0.3.9';
+import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK, footTrackFromFrames, ballNearFoot, checkFrameTime } from './ball.js?v=0.3.9';
+import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js?v=0.3.9';
+import { detectFpsFromFile, snapFps, effectiveSampleFps, sampleFpsFor } from './fps.js?v=0.3.9';
+import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js?v=0.3.9';
+import { buildNotionText } from './notion_copy.js?v=0.3.9';
+import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js?v=0.3.9';
 
 const $ = (id) => document.getElementById(id);
 const video = $('src');
@@ -303,11 +303,21 @@ function estimateFpsByPlayback() {
  * 正規化座標に変換する。自動検出だけ canvas 経由で短時間試し、
  * 取れなければタップ指定に切り替える（待たせない）。 */
 const ballVideo = $('ball-video');
+let ballVideoPrimedFor = null; // 再生を一度通した動画（iOSの表示更新対策）
+let ballSeekSeq = 0;           // 最新のシークだけを有効にする
+let checkUserMovedFrame = false; // 自動判定中に人間がスライダーを触ったか
+let checkFootTrack = null;     // 自動判定で得た足軌道（初期フレーム推定用）
 
 function syncBallVideo() {
+  ballVideo.muted = true;
+  ballVideo.playsInline = true;
+  ballVideo.preload = 'auto';
   if (objectUrl && ballVideo.dataset.src !== objectUrl) {
     ballVideo.dataset.src = objectUrl;
+    ballVideoPrimedFor = null;
     ballVideo.src = objectUrl;
+    // src を差し替えただけでは iOS Safari が読み込みを始めないことがある
+    try { ballVideo.load(); } catch (e) { /* ignore */ }
   }
   if (video.videoWidth && video.videoHeight) {
     $('ball-stage').style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
@@ -318,9 +328,51 @@ function pauseBallVideo() {
   try { ballVideo.pause(); } catch (e) { /* ignore */ }
 }
 
-/* ボール確認用videoを目標時刻へ。seekedが来なくても必ず戻る
- * （「用意しています…」で固まらないための上限つき）。 */
-function seekBallVideo(t) {
+/* メタデータ（duration）が読めるまで待つ。上限つきで必ず戻る。 */
+function waitBallMetadata(timeoutMs = 2500) {
+  if (ballVideo.readyState >= 1 && isFinite(ballVideo.duration)) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      ballVideo.removeEventListener('loadedmetadata', onMeta);
+      ballVideo.removeEventListener('canplay', onMeta);
+      resolve(ok);
+    };
+    const onMeta = () => finish(true);
+    ballVideo.addEventListener('loadedmetadata', onMeta);
+    ballVideo.addEventListener('canplay', onMeta);
+    try { ballVideo.load(); } catch (e) { /* ignore */ }
+    setTimeout(() => finish(ballVideo.readyState >= 1), timeoutMs);
+  });
+}
+
+/* iOS Safari は、一度も再生していない video をシークしても
+ * 表示フレームが更新されないことがある（2026-12-13 実機報告:
+ * 表示フレームのスライダーを動かしても絵が変わらない）。
+ * 無音で一瞬だけ再生して止め、デコーダにフレームを提示させる。 */
+async function primeBallVideo() {
+  syncBallVideo();
+  if (ballVideoPrimedFor === objectUrl) return;
+  const ok = await waitBallMetadata();
+  if (!ok) return;
+  ballVideo.muted = true;
+  ballVideo.playsInline = true;
+  try {
+    const played = ballVideo.play();
+    if (played && played.catch) await played.catch(() => null);
+    await waitPresentedFrame(ballVideo, 600);
+  } catch (e) { /* 再生できなくてもシーク自体は試す */ }
+  pauseBallVideo();
+  ballVideoPrimedFor = objectUrl;
+}
+
+/* 1回のシーク。seeked と提示フレーム（rVFC）の両方を待ち、
+ * どちらも来なければ上限で戻る。 */
+function seekBallOnce(t, timeoutMs = 1200) {
   return new Promise((resolve) => {
     let done = false;
     const finish = () => {
@@ -330,12 +382,48 @@ function seekBallVideo(t) {
       resolve();
     };
     ballVideo.addEventListener('seeked', finish);
+    if (typeof ballVideo.requestVideoFrameCallback === 'function') {
+      try { ballVideo.requestVideoFrameCallback(() => finish()); } catch (e) { /* ignore */ }
+    }
     try {
       ballVideo.pause();
       ballVideo.currentTime = t;
     } catch (e) { finish(); return; }
-    setTimeout(finish, 900);
+    setTimeout(finish, timeoutMs);
   });
+}
+
+/* ボール確認用videoを目標時刻へ。スライダーを連続で動かすと
+ * シークが積み上がって表示が追いつかなくなるため、最新の
+ * 目標だけを実行し、古いシークは途中で打ち切る。
+ * シークで表示が変わらない場合は、少し前から無音再生して
+ * 目標で止めるフォールバックでフレームを提示させる。 */
+async function seekBallVideo(t) {
+  const seq = ++ballSeekSeq;
+  syncBallVideo();
+  await primeBallVideo();
+  if (seq !== ballSeekSeq) return;
+  await seekBallOnce(t);
+  if (seq !== ballSeekSeq) return;
+  await waitPresentedFrame(ballVideo, 350);
+  if (seq !== ballSeekSeq) return;
+  if (Math.abs(ballVideo.currentTime - t) <= 0.12) return;
+  // 表示が目標に届いていない: 再生経由で提示させる
+  try {
+    await seekBallOnce(Math.max(0, t - 0.3), 800);
+    if (seq !== ballSeekSeq) return;
+    ballVideo.muted = true;
+    ballVideo.playsInline = true;
+    const played = ballVideo.play();
+    if (played && played.catch) played.catch(() => null);
+    const t0 = Date.now();
+    while (seq === ballSeekSeq && ballVideo.currentTime < t
+        && Date.now() - t0 < 900) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    pauseBallVideo();
+    await waitPresentedFrame(ballVideo, 350);
+  } catch (e) { pauseBallVideo(); }
 }
 
 function updateBallMarker() {
@@ -411,6 +499,8 @@ async function prepareCheckInner() {
   }
   if (checkPreparingFor === key) return; // 二重実行防止
   checkPreparingFor = key;
+  checkUserMovedFrame = false;
+  checkFootTrack = null;
   autoDetecting = true;
   checkCancelled = false;
   // 自動判定中でもタップ指定・スキップは使える（固まって見せない）
@@ -424,7 +514,7 @@ async function prepareCheckInner() {
   $('direction-note').textContent = '自動判定しています…';
   syncBallVideo();
   updateBallMarker();
-  const frac = parseInt($('ball-frame').value, 10) / 100;
+  const frac = parseInt($('ball-frame').value, 10) / 1000;
   await showBallFrame(frac, mode === 'kick');
   $('ball-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
   const fileAtStart = selectedFile;
@@ -436,12 +526,14 @@ async function prepareCheckInner() {
       // ローカル版はサーバー側で人物マスクつき検出を行う
       await autoDetectBall(stillCurrent, null);
       if (!stillCurrent()) return;
-      await autoDetectPose(stillCurrent);
+      const poseData = await autoDetectPose(stillCurrent);
+      if (poseData) checkFootTrack = poseData.footTrack || null;
     } else if (mode === 'kick') {
       // Web版は人物領域マスクのため粗い骨格推定を先に行い、
       // その外接矩形で人物を消してからボールを逆算する
       const poseData = await autoDetectPose(stillCurrent, { deferSide: true });
       if (!stillCurrent()) return;
+      if (poseData) checkFootTrack = poseData.footTrack || null;
       await autoDetectBall(stillCurrent,
         poseData ? poseData.personBoxes : null,
         poseData ? poseData.footTrack : null);
@@ -451,6 +543,13 @@ async function prepareCheckInner() {
       await autoDetectPose(stillCurrent);
     }
     if (!stillCurrent()) return;
+    // 自動判定後の初期表示はインパクト直前（ボール静止・足が近い場面）。
+    // ボール検出に失敗した場合も足軌道から推定する。人間が判定中に
+    // スライダーを触っていたら、その位置を尊重して動かさない。
+    if (mode === 'kick' && !checkUserMovedFrame) {
+      await positionCheckFrameAtImpact();
+      if (!stillCurrent()) return;
+    }
     checkPreparedKey = key;
     $('check-status').textContent =
       '自動判定が終わりました。間違いがあれば直して、「この内容で解析する」を押してください。';
@@ -535,7 +634,7 @@ async function autoDetectBall(stillCurrent, personBoxes, footTrack) {
       const dur = ballVideo.duration || video.duration;
       if (dur > 0) {
         const fracM = Math.max(0, Math.min(1, (motion.tMotion - 0.15) / dur));
-        $('ball-frame').value = String(Math.round(fracM * 100));
+        $('ball-frame').value = String(Math.round(fracM * 1000));
         await showBallFrame(fracM, false);
       }
     } else if (!ballPos) {
@@ -721,6 +820,23 @@ function finalizeSide({ rows, width, height }) {
     }
 }
 
+/* 確認画面の表示フレームをインパクト直前へ合わせ、スライダー位置も同期する */
+async function positionCheckFrameAtImpact() {
+  const dur = (isFinite(ballVideo.duration) && ballVideo.duration > 0)
+    ? ballVideo.duration : video.duration;
+  if (!dur || !isFinite(dur)) return;
+  const t = checkFrameTime({
+    tContact: ballContactTime, tMotion: ballMotionTime,
+    footTrack: checkFootTrack,
+    aspect: (video.videoHeight || 9) / (video.videoWidth || 16),
+    duration: dur,
+  });
+  if (t === null) return;
+  const frac = Math.max(0, Math.min(1, t / dur));
+  $('ball-frame').value = String(Math.round(frac * 1000));
+  await showBallFrame(frac, false);
+}
+
 let ballFrameToken = 0;
 async function showBallFrame(frac, autoDetect) {
   const token = ++ballFrameToken;
@@ -775,9 +891,20 @@ $('ball-overlay').addEventListener('click', (e) => {
   $('ball-status').textContent = 'タップで指定しました。';
   updateBallMarker();
 });
-$('ball-frame').addEventListener('input', () => {
-  showBallFrame(parseInt($('ball-frame').value, 10) / 100, false);
-});
+let ballFrameDebounce = null;
+function onBallFrameInput(immediate) {
+  checkUserMovedFrame = true;
+  const frac = parseInt($('ball-frame').value, 10) / 1000;
+  if (ballFrameDebounce) clearTimeout(ballFrameDebounce);
+  if (immediate) {
+    showBallFrame(frac, false);
+  } else {
+    // ドラッグ中の連続シークを間引き、最後の位置だけを確実に表示する
+    ballFrameDebounce = setTimeout(() => showBallFrame(frac, false), 80);
+  }
+}
+$('ball-frame').addEventListener('input', () => onBallFrameInput(false));
+$('ball-frame').addEventListener('change', () => onBallFrameInput(true));
 /* 確認画面で確定した内容を本解析の入力にする。
  * 確認済みの撮影角度・撮影fpsは、本解析側の自動判定で上書きしない。 */
 async function confirmCheck() {

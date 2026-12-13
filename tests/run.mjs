@@ -4,7 +4,7 @@
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct, APP } from '../js/config.js';
 import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot, impactSoftWording, subFrameImpact, interpAt, sgSmooth, sgDeriv, footSpeed } from '../js/analysis.js';
-import { detectBall, detectBallByMotion, isPlausibleBall, ballNearFoot } from '../js/ball.js';
+import { detectBall, detectBallByMotion, isPlausibleBall, ballNearFoot, checkFrameTime } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps, sampleFpsFor } from '../js/fps.js';
 import { armForwardPeakFrames } from '../js/analysis.js';
 import { drawSkeleton } from '../js/render.js';
@@ -1290,6 +1290,18 @@ console.log('[speed hold reason]');
     'far bottom ball rejected by foot gate');
   ok(ballNearFoot({ x: 0.42, y: 0.62, tMotion: 1.0 }, ft, 360 / 640),
     'ball near foot passes foot gate');
+  // 確認画面の初期フレーム: 接触時刻があればその直前
+  ok(Math.abs(checkFrameTime({ tContact: 2.0, tMotion: 2.1, duration: 4 }) - 1.92) < 1e-9,
+    'check frame just before contact');
+  ok(Math.abs(checkFrameTime({ tMotion: 2.1, duration: 4 }) - 1.95) < 1e-9,
+    'check frame before ball motion');
+  // ボール検出失敗時は足軌道のインパクト候補から推定（候補は約1.0秒）
+  const tFoot = checkFrameTime({ footTrack: ft, aspect: 360 / 640, duration: 2 });
+  ok(tFoot !== null && tFoot > 0.6 && tFoot < 1.1,
+    'check frame estimated from foot track', String(tFoot));
+  ok(checkFrameTime({ duration: 4 }) === null, 'check frame unknown stays null');
+  ok(checkFrameTime({ tContact: 0.03, duration: 4 }) === 0,
+    'check frame clamped at start');
 }
 
 

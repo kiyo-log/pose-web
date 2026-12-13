@@ -12,11 +12,11 @@
  *               実時間に依存する量の換算に使う。
  *   通常撮影（30fps）では両者は一致し、Python版と同等になる。
  * ===================================================================== */
-import { SPRINT, KICK, APP } from './config.js?v=0.3.8';
+import { SPRINT, KICK, APP } from './config.js?v=0.3.9';
 import {
   fnum, col, finiteVals, median, mean, percentile, smoothArr, medAt,
   strictPeaks, interp, movingAvg, gradient,
-} from './metrics.js?v=0.3.8';
+} from './metrics.js?v=0.3.9';
 
 const TOL = APP.judgeToleranceDeg;
 const fmt0 = (v) => (v === null || v === undefined ? '—' : Math.round(v) + '°');

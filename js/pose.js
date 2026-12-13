@@ -10,14 +10,14 @@
  * （GitHub Pages 等）でもそのまま動く。
  * MediaPipe は Apache License 2.0（帰属は README に記載）。
  * ===================================================================== */
-import { LM_IDX, LM_NAMES, createCropTracker, correctLegSwap } from './metrics.js?v=0.3.8';
-import { APP } from './config.js?v=0.3.8';
+import { LM_IDX, LM_NAMES, createCropTracker, correctLegSwap } from './metrics.js?v=0.3.9';
+import { APP } from './config.js?v=0.3.9';
 
 /* detectForVideo のタイムスタンプは単調増加が必要。品質確認→本解析、
  * 再解析でも巻き戻らないよう、呼び出しごとに進める。 */
 let tsCursor = 0;
 
-const TASKS_VISION_URL = new URL('../vendor/vision_bundle.mjs?v=0.3.8', import.meta.url).href;
+const TASKS_VISION_URL = new URL('../vendor/vision_bundle.mjs?v=0.3.9', import.meta.url).href;
 const WASM_URL = new URL('../vendor/wasm', import.meta.url).href;
 const MODEL_URL = new URL('../vendor/pose_landmarker_full.task', import.meta.url).href;
 

@@ -619,6 +619,29 @@ export function ballNearFoot(ball, footTrack, aspect) {
   return best <= 0.12; // 触れている距離
 }
 
+/* 解析前の確認画面で最初に見せる時刻（インパクト直前）。
+ * ボールがまだ静止していて蹴り足が近い場面が、ボール位置の
+ * 確認・タップ指定に一番使いやすい。優先順位:
+ * 接触時刻(tContact) → 動き出し(tMotion) → 足軌道のインパクト候補。
+ * どれも無ければ null（呼び出し側は現状の表示を維持する）。 */
+export function checkFrameTime({ tContact, tMotion, footTrack, aspect, duration } = {}) {
+  const dur = (typeof duration === 'number' && isFinite(duration) && duration > 0)
+    ? duration : null;
+  const clamp = (t) => {
+    if (typeof t !== 'number' || !isFinite(t)) return null;
+    const hi = dur ? Math.max(0, dur - 0.05) : t;
+    return Math.max(0, Math.min(hi, t));
+  };
+  // 接触の少し前: ボールは静止、足はボールに近づいている
+  if (typeof tContact === 'number' && isFinite(tContact)) return clamp(tContact - 0.08);
+  if (typeof tMotion === 'number' && isFinite(tMotion)) return clamp(tMotion - 0.15);
+  if (footTrack && footTrack.length) {
+    const cands = impactCandidates(footTrack, aspect || 9 / 16);
+    if (cands.length) return clamp(cands[0].t - 0.1);
+  }
+  return null;
+}
+
 export function detectBallByMotion(grayFrames, opts = {}) {
   if (!grayFrames || grayFrames.length < 6) return null;
   const w = grayFrames[0].w, h = grayFrames[0].h;
